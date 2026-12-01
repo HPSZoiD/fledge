@@ -1,0 +1,16 @@
+Write a single, self-contained Python file (no external libraries allowed) that implements a "Type-Safe SQL AST Builder." The code must meet the following strict requirements:
+
+1. **Custom Parser:** Implement a recursive descent parser that converts raw SQL strings into an Abstract Syntax Tree (AST). Do not use `sqlparse`, `regex` for structural parsing, or any third-party tools. You must manually tokenize and parse the string.
+
+2. **Complex Query Support:** The parser must correctly handle:
+   - Nested subqueries within SELECT and WHERE clauses.
+   - Multiple JOIN types (INNER, LEFT, RIGHT) with explicit ON conditions.
+   - Complex WHERE clauses with nested parentheses and mixed AND/OR logic, ensuring correct operator precedence.
+
+3. **Schema Validation:** Implement a "SchemaRegistry" class. Before generating the final SQL string, the builder must validate every column and table name against a provided schema dictionary. If a column doesn't exist in the schema, it must raise a custom `SchemaValidationError`.
+
+4. **Edge Case Handling:** Automatically quote reserved keywords (e.g., if a table is named "order" or "select") and handle aliased columns in GROUP BY/HAVING clauses.
+
+5. **Comprehensive Testing:** Include a `if __name__ == "__main__":` block with at least 5 unit tests. These tests must prove that the AST correctly represents the logical structure of the query, not just the string output. One test must specifically verify that `(A OR B) AND C` is parsed differently from `A OR (B AND C)`.
+
+**Constraint:** The code must be logically consistent across all classes. Ensure that the tokenizer output matches what the parser expects, and that the validator has access to the schema data passed during initialization. Do not leave any methods unimplemented or use placeholder comments like "# implement logic here."

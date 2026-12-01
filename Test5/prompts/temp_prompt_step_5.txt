@@ -1,0 +1,35 @@
+[STEP 5 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "Python 3.10+",
+    "customtkinter==5.2.2",
+    "openai==1.40.0",
+    "pydantic==2.8.2"
+  ],
+  "file_structure": "llm-distiller/\n+-- main.py\n+-- gui.py\n+-- engine.py\n+-- models.py\n+-- requirements.txt",
+  "conventions": "Strict type hinting. Pydantic for data validation. AsyncIO for concurrent network requests. Thread-safe queues for UI communication."
+}
+
+Create file EXACTLY at this path: main.py
+CRITICAL: Write the file to the exact path specified above. Do not wrap it in any new project subdirectories (even if mentioned in global context).
+
+Spec — generate the full file content per this and write it to disk:
+Create `main.py`. This is the entry point.
+It must import `customtkinter` and `gui.App`.
+It should set customtkinter appearance mode to 'Dark' and color theme to 'Blue'.
+It instantiates `App()` and calls `mainloop()`.
+Code:
+```python
+import customtkinter as ctk
+from gui import App
+
+if __name__ == "__main__":
+    ctk.set_appearance_mode("Dark")
+    ctk.set_default_color_theme("Blue")
+    app = App()
+    app.mainloop()
+```
+
+Expected outcome: File created with correct entry point logic.

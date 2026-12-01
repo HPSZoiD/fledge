@@ -1,0 +1,119 @@
+[STEP 2 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "python==3.11",
+    "PySide6==6.6.3",
+    "qasync==0.27.1",
+    "httpx==0.27.0",
+    "anyio==4.3.0",
+    "sqlite3 (stdlib)",
+    "pytest==8.1.1",
+    "pytest-asyncio==0.23.6",
+    "pytest-qt==4.4.0",
+    "respx==0.21.1",
+    "pytest-cov==5.0.0"
+  ],
+  "file_structure": "prompt_distiller/\n  models.py\n  storage.py\n  api_client.py\n  scheduler.py\n  main.py\n  requirements.txt\n  tests/\n    __init__.py\n    conftest.py\n    test_models.py\n    test_storage.py\n    test_api_client.py\n    test_scheduler.py\n    test_gui_smoke.py\n  reports/",
+  "conventions": "snake_case for modules/functions/variables, PascalCase for classes. All async functions prefixed with 'a' only when needed for clarity (e.g. afetch). SQLite accessed through a single Storage class instance guarded by a threading.Lock for writes; reads use separate read-only connections. All datetimes are UTC ISO-8601 strings. Errors are caught at the scheduler boundary and recorded as status='error' rows; the GUI never crashes on API failure. All non-trivial concurrency and SQL logic is written as literal code, not prose."
+}
+
+Create file EXACTLY at this path: models.py
+CRITICAL: Write the file to the exact path specified above. Do not wrap it in any new project subdirectories (even if mentioned in global context).
+
+Spec — generate the full file content per this and write it to disk:
+Create a Python module models.py containing only dataclasses and enums (no I/O, no Qt). Exact contents:
+
+from __future__ import annotations
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+from typing import Optional
+from datetime import datetime, timezone
+
+
+class RunStatus(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    OK = "ok"
+    ERROR = "error"
+    STOPPED = "stopped"
+
+
+class SessionState(str, Enum):
+    IDLE = "idle"
+    RUNNING = "running"
+    STOPPED = "stopped"
+    COMPLETED = "completed"
+
+
+@dataclass
+class APIConfig:
+    api_id: str
+    base_url: str
+    api_key: str
+    model: str
+    max_tokens: int = 1024
+    temperature: float = 0.0
+    timeout: float = 60.0
+
+    @property
+    def normalized_model(self) -> str:
+        return self.model.strip().lower()
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class PromptItem:
+    index: int
+    text: str
+
+
+@dataclass
+class DistillationConfig:
+    session_id: str
+    prompts: list[PromptItem] = field(default_factory=list)
+    apis: list[APIConfig] = field(default_factory=list)
+    max_concurrency: int = 4
+    max_retries: int = 4
+    backoff_base: float = 0.5
+    backoff_cap: float = 30.0
+
+
+@dataclass
+class PromptRecord:
+    record_id: Optional[int]
+    session_id: str
+    api_id: str
+    model: str
+    prompt_index: int
+    prompt_text: str
+    response_text: str
+    prompt_tokens: int
+    completion_tokens: int
+    finish_reason: str
+    latency_ms: int
+    status: str
+    error: Optional[str]
+    created_at: str
+
+
+@dataclass
+class SessionRecord:
+    session_id: str
+    name: str
+    state: str
+    config_json: str
+    created_at: str
+    updated_at: str
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+The file must end with a trailing newline.
+
+Expected outcome: models.py exists, imports cleanly, APIConfig.normalized_model lowercases and strips, all dataclasses instantiable with keyword args.

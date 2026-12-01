@@ -1,0 +1,575 @@
+{
+    "project_name": "prompt_distiller",
+    "objective": "A PySide6 GUI application that runs a list of prompts against one or more OpenAI-compatible APIs (e.g. Groq) in parallel, records input/output pairs as a distillation dataset, and intelligently distributes work so that APIs serving the same model do not duplicate prompts while APIs serving different models each see the full prompt list.",
+    "requirements": [
+        {
+            "id": "REQ-1",
+            "description": "The system must accept a list of text prompts and a list of API configurations (base_url, api_key, model, optional max_tokens/temperature) and persist them in a SQLite database under a session_id."
+        },
+        {
+            "id": "REQ-2",
+            "description": "The system must send each prompt to each configured API using an OpenAI-compatible /chat/completions endpoint via async HTTP with exponential backoff retries on transient errors (status 429, 5xx, network errors)."
+        },
+        {
+            "id": "REQ-3",
+            "description": "When two or more APIs in a session are configured with the same normalized model identifier (case-insensitive, whitespace-trimmed), the prompt list must be partitioned across those APIs so that no prompt is sent to the same model more than once; each prompt index is assigned to exactly one API in that model group using round-robin assignment."
+        },
+        {
+            "id": "REQ-4",
+            "description": "When APIs are configured with different normalized model identifiers, each API must independently receive the full prompt list."
+        },
+        {
+            "id": "REQ-5",
+            "description": "Multiple API configurations must be queried concurrently (async parallelism), bounded by a configurable max_concurrency semaphore, with per-API in-flight request counts visible in the GUI."
+        },
+        {
+            "id": "REQ-6",
+            "description": "For every completed prompt, the system must store the api_id, model, prompt text, response text, prompt_tokens, completion_tokens, finish_reason, latency_ms, and status (ok/error) in SQLite; on error the response field holds the error message and status is 'error'."
+        },
+        {
+            "id": "REQ-7",
+            "description": "The GUI must provide: a prompt-list editor (multiline text, one prompt per line), an API configuration table (add/remove/edit rows), a start/stop button, a live progress table per (api_id, prompt_index) showing pending/running/done/error, and an export-to-CSV button."
+        },
+        {
+            "id": "REQ-8",
+            "description": "The GUI must remain responsive during API calls; the asyncio event loop must run via qasync and all HTTP work must happen off the Qt main thread."
+        },
+        {
+            "id": "REQ-9",
+            "description": "The session state (running/paused/stopped) must be persisted such that if the GUI is closed mid-run, re-opening the session shows which prompts completed and which did not."
+        }
+    ],
+    "global_context": {
+        "tech_stack": [
+            "python==3.11",
+            "PySide6==6.6.3",
+            "qasync==0.27.1",
+            "httpx==0.27.0",
+            "anyio==4.3.0",
+            "sqlite3 (stdlib)",
+            "pytest==8.1.1",
+            "pytest-asyncio==0.23.6",
+            "pytest-qt==4.4.0",
+            "respx==0.21.1",
+            "pytest-cov==5.0.0"
+        ],
+        "file_structure": "prompt_distiller/\n  models.py\n  storage.py\n  api_client.py\n  scheduler.py\n  main.py\n  requirements.txt\n  tests/\n    __init__.py\n    conftest.py\n    test_models.py\n    test_storage.py\n    test_api_client.py\n    test_scheduler.py\n    test_gui_smoke.py\n  reports/",
+        "conventions": "snake_case for modules/functions/variables, PascalCase for classes. All async functions prefixed with 'a' only when needed for clarity (e.g. afetch). SQLite accessed through a single Storage class instance guarded by a threading.Lock for writes; reads use separate read-only connections. All datetimes are UTC ISO-8601 strings. Errors are caught at the scheduler boundary and recorded as status='error' rows; the GUI never crashes on API failure. All non-trivial concurrency and SQL logic is written as literal code, not prose."
+    },
+    "steps": [
+        {
+            "step_id": 1,
+            "action": "run_command",
+            "path": ".",
+            "spec": "Create a virtual environment and install all dependencies listed in global_context.tech_stack. Create requirements.txt first with the pinned versions:\n\nhttpx==0.27.0\nanyio==4.3.0\nPySide6==6.6.3\nqasync==0.27.1\npytest==8.1.1\npytest-asyncio==0.23.6\npytest-qt==4.4.0\nrespx==0.21.1\npytest-cov==5.0.0\n\nThen run: python -m venv .venv && .venv/Scripts/python.exe -m pip install --upgrade pip && .venv/Scripts/python.exe -m pip install -r requirements.txt (use .venv/bin/python on linux/mac). Create reports/ directory. Create tests/__init__.py as an empty file.",
+            "expected_output": ".venv exists, all packages importable, requirements.txt present, reports/ and tests/__init__.py present."
+        },
+        {
+            "step_id": 2,
+            "action": "write_file",
+            "path": "models.py",
+            "spec": "Create a Python module models.py containing only dataclasses and enums (no I/O, no Qt). Exact contents:\n\nfrom __future__ import annotations\nfrom dataclasses import dataclass, field, asdict\nfrom enum import Enum\nfrom typing import Optional\nfrom datetime import datetime, timezone\n\n\nclass RunStatus(str, Enum):\n    PENDING = \"pending\"\n    RUNNING = \"running\"\n    OK = \"ok\"\n    ERROR = \"error\"\n    STOPPED = \"stopped\"\n\n\nclass SessionState(str, Enum):\n    IDLE = \"idle\"\n    RUNNING = \"running\"\n    STOPPED = \"stopped\"\n    COMPLETED = \"completed\"\n\n\n@dataclass\nclass APIConfig:\n    api_id: str\n    base_url: str\n    api_key: str\n    model: str\n    max_tokens: int = 1024\n    temperature: float = 0.0\n    timeout: float = 60.0\n\n    @property\n    def normalized_model(self) -> str:\n        return self.model.strip().lower()\n\n    def to_dict(self) -> dict:\n        return asdict(self)\n\n\n@dataclass\nclass PromptItem:\n    index: int\n    text: str\n\n\n@dataclass\nclass DistillationConfig:\n    session_id: str\n    prompts: list[PromptItem] = field(default_factory=list)\n    apis: list[APIConfig] = field(default_factory=list)\n    max_concurrency: int = 4\n    max_retries: int = 4\n    backoff_base: float = 0.5\n    backoff_cap: float = 30.0\n\n\n@dataclass\nclass PromptRecord:\n    record_id: Optional[int]\n    session_id: str\n    api_id: str\n    model: str\n    prompt_index: int\n    prompt_text: str\n    response_text: str\n    prompt_tokens: int\n    completion_tokens: int\n    finish_reason: str\n    latency_ms: int\n    status: str\n    error: Optional[str]\n    created_at: str\n\n\n@dataclass\nclass SessionRecord:\n    session_id: str\n    name: str\n    state: str\n    config_json: str\n    created_at: str\n    updated_at: str\n\n\ndef utc_now_iso() -> str:\n    return datetime.now(timezone.utc).isoformat()\n\n\nThe file must end with a trailing newline.",
+            "expected_output": "models.py exists, imports cleanly, APIConfig.normalized_model lowercases and strips, all dataclasses instantiable with keyword args."
+        },
+        {
+            "step_id": 3,
+            "action": "write_file",
+            "path": "storage.py",
+            "spec": "Create storage.py implementing thread-safe SQLite persistence. Use a single writer connection guarded by a threading.Lock; reads open short-lived connections in read-only mode. Use UPDATE...RETURNING for atomic claim. Exact contents (write this literally):\n\nfrom __future__ import annotations\nimport json\nimport sqlite3\nimport threading\nfrom contextlib import contextmanager\nfrom pathlib import Path\nfrom typing import Iterator, Optional\n\nfrom models import (\n    APIConfig, DistillationConfig, PromptItem, PromptRecord, SessionRecord, RunStatus, utc_now_iso,\n)\n\n\nclass Storage:\n    def __init__(self, db_path: str | Path) -> None:\n        self.db_path = str(db_path)\n        self._write_lock = threading.Lock()\n        self._writer: Optional[sqlite3.Connection] = None\n        self._init_schema()\n\n    def _connect(self) -> sqlite3.Connection:\n        conn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None, check_same_thread=False)\n        conn.row_factory = sqlite3.Row\n        conn.execute(\"PRAGMA journal_mode=WAL;\")\n        conn.execute(\"PRAGMA foreign_keys=ON;\")\n        conn.execute(\"PRAGMA busy_timeout=30000;\")\n        return conn\n\n    def _init_schema(self) -> None:\n        with self._write_lock:\n            conn = self._connect()\n            try:\n                conn.executescript(\n                    \"\"\"\n                    CREATE TABLE IF NOT EXISTS sessions (\n                        session_id TEXT PRIMARY KEY,\n                        name TEXT NOT NULL,\n                        state TEXT NOT NULL,\n                        config_json TEXT NOT NULL,\n                        created_at TEXT NOT NULL,\n                        updated_at TEXT NOT NULL\n                    );\n\n                    CREATE TABLE IF NOT EXISTS prompt_records (\n                        record_id INTEGER PRIMARY KEY AUTOINCREMENT,\n                        session_id TEXT NOT NULL,\n                        api_id TEXT NOT NULL,\n                        model TEXT NOT NULL,\n                        prompt_index INTEGER NOT NULL,\n                        prompt_text TEXT NOT NULL,\n                        response_text TEXT NOT NULL,\n                        prompt_tokens INTEGER NOT NULL,\n                        completion_tokens INTEGER NOT NULL,\n                        finish_reason TEXT NOT NULL,\n                        latency_ms INTEGER NOT NULL,\n                        status TEXT NOT NULL,\n                        error TEXT,\n                        created_at TEXT NOT NULL,\n                        UNIQUE(session_id, api_id, prompt_index),\n                        FOREIGN KEY(session_id) REFERENCES sessions(session_id)\n                    );\n\n                    CREATE INDEX IF NOT EXISTS idx_records_session\n                        ON prompt_records(session_id);\n                    CREATE INDEX IF NOT EXISTS idx_records_session_api\n                        ON prompt_records(session_id, api_id);\n                    CREATE INDEX IF NOT EXISTS idx_records_status\n                        ON prompt_records(session_id, status);\n                    \"\"\"\n                )\n            finally:\n                conn.close()\n\n    @contextmanager\n    def _writer_ctx(self) -> Iterator[sqlite3.Connection]:\n        with self._write_lock:\n            conn = self._connect()\n            try:\n                yield conn\n            finally:\n                conn.close()\n\n    def create_session(self, config: DistillationConfig, name: str) -> None:\n        cfg_json = json.dumps({\n            \"max_concurrency\": config.max_concurrency,\n            \"max_retries\": config.max_retries,\n            \"backoff_base\": config.backoff_base,\n            \"backoff_cap\": config.backoff_cap,\n            \"prompts\": [{\"index\": p.index, \"text\": p.text} for p in config.prompts],\n            \"apis\": [a.to_dict() for a in config.apis],\n        }, ensure_ascii=False)\n        now = utc_now_iso()\n        with self._writer_ctx() as conn:\n            conn.execute(\n                \"INSERT OR REPLACE INTO sessions(session_id, name, state, config_json, created_at, updated_at) \"\n                \"VALUES(?, ?, ?, ?, ?, ?);\",\n                (config.session_id, name, \"idle\", cfg_json, now, now),\n            )\n\n    def set_session_state(self, session_id: str, state: str) -> None:\n        now = utc_now_iso()\n        with self._writer_ctx() as conn:\n            conn.execute(\n                \"UPDATE sessions SET state=?, updated_at=? WHERE session_id=?;\",\n                (state, now, session_id),\n            )\n\n    def get_session(self, session_id: str) -> Optional[SessionRecord]:\n        conn = self._connect()\n        try:\n            row = conn.execute(\n                \"SELECT session_id, name, state, config_json, created_at, updated_at \"\n                \"FROM sessions WHERE session_id=?;\",\n                (session_id,),\n            ).fetchone()\n            if row is None:\n                return None\n            return SessionRecord(**dict(row))\n        finally:\n            conn.close()\n\n    def load_config(self, session_id: str) -> Optional[DistillationConfig]:\n        sess = self.get_session(session_id)\n        if sess is None:\n            return None\n        data = json.loads(sess.config_json)\n        return DistillationConfig(\n            session_id=session_id,\n            prompts=[PromptItem(index=p[\"index\"], text=p[\"text\"]) for p in data[\"prompts\"]],\n            apis=[APIConfig(**a) for a in data[\"apis\"]],\n            max_concurrency=data[\"max_concurrency\"],\n            max_retries=data[\"max_retries\"],\n            backoff_base=data[\"backoff_base\"],\n            backoff_cap=data[\"backoff_cap\"],\n        )\n\n    def insert_record(self, rec: PromptRecord) -> int:\n        with self._writer_ctx() as conn:\n            cur = conn.execute(\n                \"INSERT OR REPLACE INTO prompt_records(\"\n                \"session_id, api_id, model, prompt_index, prompt_text, response_text, \"\n                \"prompt_tokens, completion_tokens, finish_reason, latency_ms, status, error, created_at) \"\n                \"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?);\",\n                (rec.session_id, rec.api_id, rec.model, rec.prompt_index, rec.prompt_text,\n                 rec.response_text, rec.prompt_tokens, rec.completion_tokens, rec.finish_reason,\n                 rec.latency_ms, rec.status, rec.error, rec.created_at),\n            )\n            return int(cur.lastrowid)\n\n    def list_records(self, session_id: str) -> list[PromptRecord]:\n        conn = self._connect()\n        try:\n            rows = conn.execute(\n                \"SELECT record_id, session_id, api_id, model, prompt_index, prompt_text, \"\n                \"response_text, prompt_tokens, completion_tokens, finish_reason, latency_ms, \"\n                \"status, error, created_at FROM prompt_records WHERE session_id=? ORDER BY prompt_index, api_id;\",\n                (session_id,),\n            ).fetchall()\n            return [PromptRecord(**dict(r)) for r in rows]\n        finally:\n            conn.close()\n\n    def completed_indices(self, session_id: str, api_id: str) -> set[int]:\n        conn = self._connect()\n        try:\n            rows = conn.execute(\n                \"SELECT prompt_index FROM prompt_records WHERE session_id=? AND api_id=? AND status='ok';\",\n                (session_id, api_id),\n            ).fetchall()\n            return {int(r[\"prompt_index\"]) for r in rows}\n        finally:\n            conn.close()\n\n    def count_by_status(self, session_id: str) -> dict[str, int]:\n        conn = self._connect()\n        try:\n            rows = conn.execute(\n                \"SELECT status, COUNT(*) AS c FROM prompt_records WHERE session_id=? GROUP BY status;\",\n                (session_id,),\n            ).fetchall()\n            return {r[\"status\"]: int(r[\"c\"]) for r in rows}\n        finally:\n            conn.close()\n\n    def export_csv(self, session_id: str, path: str | Path) -> int:\n        import csv\n        records = self.list_records(session_id)\n        with open(path, \"w\", newline=\"\", encoding=\"utf-8\") as f:\n            w = csv.writer(f)\n            w.writerow([\"api_id\", \"model\", \"prompt_index\", \"prompt_text\", \"response_text\",\n                        \"prompt_tokens\", \"completion_tokens\", \"finish_reason\", \"latency_ms\",\n                        \"status\", \"error\", \"created_at\"])\n            for r in records:\n                w.writerow([r.api_id, r.model, r.prompt_index, r.prompt_text, r.response_text,\n                            r.prompt_tokens, r.completion_tokens, r.finish_reason, r.latency_ms,\n                            r.status, r.error or \"\", r.created_at])\n        return len(records)\n\nEnd the file with a trailing newline.",
+            "expected_output": "storage.py imports cleanly; Storage(':memory:') constructs and schema initializes without error; create_session then list_records returns the inserted records."
+        },
+        {
+            "step_id": 4,
+            "action": "write_file",
+            "path": "api_client.py",
+            "spec": "Create api_client.py implementing an async OpenAI-compatible client using httpx.AsyncClient. Include literal backoff math. Exact contents:\n\nfrom __future__ import annotations\nimport asyncio\nimport time\nfrom dataclasses import dataclass\nfrom typing import Any, Optional\n\nimport httpx\n\nfrom models import APIConfig\n\n\n@dataclass\nclass ChatResult:\n    ok: bool\n    text: str\n    prompt_tokens: int\n    completion_tokens: int\n    finish_reason: str\n    latency_ms: int\n    error: Optional[str] = None\n\n\nclass APIClient:\n    def __init__(self, config: APIConfig, max_retries: int = 4, backoff_base: float = 0.5, backoff_cap: float = 30.0) -> None:\n        self.config = config\n        self.max_retries = max_retries\n        self.backoff_base = backoff_base\n        self.backoff_cap = backoff_cap\n\n    def _chat_url(self) -> str:\n        base = self.config.base_url.rstrip(\"/\")\n        if base.endswith(\"/chat/completions\"):\n            return base\n        if base.endswith(\"/v1\"):\n            return base + \"/chat/completions\"\n        return base + \"/v1/chat/completions\"\n\n    def _payload(self, prompt: str) -> dict[str, Any]:\n        return {\n            \"model\": self.config.model,\n            \"messages\": [{\"role\": \"user\", \"content\": prompt}],\n            \"temperature\": self.config.temperature,\n            \"max_tokens\": self.config.max_tokens,\n        }\n\n    def _headers(self) -> dict[str, str]:\n        return {\n            \"Authorization\": f\"Bearer {self.config.api_key}\",\n            \"Content-Type\": \"application/json\",\n        }\n\n    def _compute_backoff(self, attempt: int) -> float:\n        # attempt is 0-indexed; full jitter exponential backoff.\n        raw = self.backoff_base * (2 ** attempt)\n        capped = min(raw, self.backoff_cap)\n        return capped\n\n    def _is_retryable(self, exc: BaseException) -> bool:\n        if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.ConnectError,\n                            httpx.ReadError, httpx.WriteError, httpx.PoolTimeout)):\n            return True\n        if isinstance(exc, httpx.HTTPStatusError):\n            sc = exc.response.status_code\n            return sc == 429 or (500 <= sc < 600)\n        return False\n\n    async def complete(self, prompt: str) -> ChatResult:\n        url = self._chat_url()\n        payload = self._payload(prompt)\n        headers = self._headers()\n        last_exc: Optional[BaseException] = None\n        start = time.monotonic()\n        async with httpx.AsyncClient(timeout=self.config.timeout) as client:\n            for attempt in range(self.max_retries + 1):\n                try:\n                    resp = await client.post(url, json=payload, headers=headers)\n                    if resp.status_code >= 400:\n                        resp.raise_for_status()\n                    data = resp.json()\n                    text = \"\"\n                    if data.get(\"choices\"):\n                        text = data[\"choices\"][0].get(\"message\", {}).get(\"content\", \"\") or \"\"\n                    usage = data.get(\"usage\", {}) or {}\n                    finish = data.get(\"choices\", [{}])[0].get(\"finish_reason\", \"\")\n                    latency_ms = int((time.monotonic() - start) * 1000)\n                    return ChatResult(\n                        ok=True,\n                        text=text,\n                        prompt_tokens=int(usage.get(\"prompt_tokens\", 0)),\n                        completion_tokens=int(usage.get(\"completion_tokens\", 0)),\n                        finish_reason=str(finish),\n                        latency_ms=latency_ms,\n                    )\n                except BaseException as exc:\n                    last_exc = exc\n                    if not self._is_retryable(exc) or attempt == self.max_retries:\n                        break\n                    delay = self._compute_backoff(attempt)\n                    await asyncio.sleep(delay)\n        latency_ms = int((time.monotonic() - start) * 1000)\n        msg = f\"{type(last_exc).__name__}: {last_exc}\" if last_exc else \"unknown error\"\n        return ChatResult(ok=False, text=\"\", prompt_tokens=0, completion_tokens=0,\n                          finish_reason=\"\", latency_ms=latency_ms, error=msg)\n\nEnd file with trailing newline.",
+            "expected_output": "api_client.py imports cleanly; APIClient._compute_backoff(0)==0.5, _compute_backoff(2)==2.0, _compute_backoff(10)==30.0 (capped); _chat_url appends /v1/chat/completions correctly."
+        },
+        {
+            "step_id": 5,
+            "action": "write_file",
+            "path": "scheduler.py",
+            "spec": "Create scheduler.py implementing the work-partition algorithm and async orchestration. This is the most critical module — write the partition function as literal code. Exact contents:\n\nfrom __future__ import annotations\nimport asyncio\nimport time\nfrom collections import defaultdict\nfrom dataclasses import dataclass\nfrom typing import Awaitable, Callable, Optional\n\nfrom models import (\n    APIConfig, DistillationConfig, PromptItem, PromptRecord, RunStatus, utc_now_iso,\n)\nfrom api_client import APIClient, ChatResult\nfrom storage import Storage\n\n\nProgressCallback = Callable[[str, int, str, Optional[dict]], Awaitable[None]]\n\n\ndef partition_prompts(apis: list[APIConfig], prompts: list[PromptItem]) -> dict[str, list[int]]:\n    \"\"\"\n    Returns a mapping api_id -> list of prompt indices.\n    APIs sharing the same normalized_model share the prompt list round-robin.\n    APIs with unique normalized_model get the full prompt list.\n    \"\"\"\n    if not apis:\n        return {}\n    if not prompts:\n        return {a.api_id: [] for a in apis}\n    indices = [p.index for p in prompts]\n    groups: dict[str, list[APIConfig]] = defaultdict(list)\n    for a in apis:\n        groups[a.normalized_model].append(a)\n    assignment: dict[str, list[int]] = {a.api_id: [] for a in apis}\n    for model_key, group_apis in groups.items():\n        n = len(group_apis)\n        if n == 1:\n            assignment[group_apis[0].api_id] = list(indices)\n        else:\n            # Stable round-robin: api at position j gets indices [j, j+n, j+2n, ...]\n            for j, api in enumerate(group_apis):\n                assignment[api.api_id] = indices[j::n]\n    return assignment\n\n\n@dataclass\nclass _Task:\n    api_id: str\n    prompt_index: int\n    prompt_text: str\n\n\nclass DistillationScheduler:\n    def __init__(\n        self,\n        config: DistillationConfig,\n        storage: Storage,\n        on_progress: Optional[ProgressCallback] = None,\n    ) -> None:\n        self.config = config\n        self.storage = storage\n        self.on_progress = on_progress\n        self._stop_event = asyncio.Event()\n        self._semaphore: Optional[asyncio.Semaphore] = None\n        self._inflight: dict[str, int] = {a.api_id: 0 for a in config.apis}\n\n    def request_stop(self) -> None:\n        self._stop_event.set()\n\n    def inflight_counts(self) -> dict[str, int]:\n        return dict(self._inflight)\n\n    async def _emit(self, api_id: str, prompt_index: int, status: str, extra: Optional[dict] = None) -> None:\n        if self.on_progress is not None:\n            try:\n                await self.on_progress(api_id, prompt_index, status, extra)\n            except Exception:\n                pass\n\n    async def _run_task(self, client: APIClient, api: APIConfig, task: _Task) -> PromptRecord:\n        self._inflight[api.api_id] += 1\n        await self._emit(api.api_id, task.prompt_index, RunStatus.RUNNING.value)\n        result: ChatResult = await client.complete(task.prompt_text)\n        rec = PromptRecord(\n            record_id=None,\n            session_id=self.config.session_id,\n            api_id=api.api_id,\n            model=api.model,\n            prompt_index=task.prompt_index,\n            prompt_text=task.prompt_text,\n            response_text=result.text if result.ok else \"\",\n            prompt_tokens=result.prompt_tokens,\n            completion_tokens=result.completion_tokens,\n            finish_reason=result.finish_reason,\n            latency_ms=result.latency_ms,\n            status=RunStatus.OK.value if result.ok else RunStatus.ERROR.value,\n            error=result.error,\n            created_at=utc_now_iso(),\n        )\n        self.storage.insert_record(rec)\n        await self._emit(\n            api.api_id, task.prompt_index, rec.status,\n            {\"latency_ms\": rec.latency_ms, \"tokens\": rec.completion_tokens},\n        )\n        self._inflight[api.api_id] -= 1\n        return rec\n\n    async def run(self) -> list[PromptRecord]:\n        self._stop_event = asyncio.Event()\n        self._semaphore = asyncio.Semaphore(self.config.max_concurrency)\n        assignment = partition_prompts(self.config.apis, self.config.prompts)\n        tasks: list[_Task] = []\n        for api in self.config.apis:\n            already = self.storage.completed_indices(self.config.session_id, api.api_id)\n            for idx in assignment.get(api.api_id, []):\n                if idx in already:\n                    continue\n                prompt_text = next((p.text for p in self.config.prompts if p.index == idx), \"\")\n                tasks.append(_Task(api_id=api.api_id, prompt_index=idx, prompt_text=prompt_text))\n        self.storage.set_session_state(self.config.session_id, \"running\")\n        clients: dict[str, APIClient] = {\n            a.api_id: APIClient(\n                a,\n                max_retries=self.config.max_retries,\n                backoff_base=self.config.backoff_base,\n                backoff_cap=self.config.backoff_cap,\n            )\n            for a in self.config.apis\n        }\n        records: list[PromptRecord] = []\n        async def bounded(t: _Task) -> PromptRecord:\n            async with self._semaphore:\n                if self._stop_event.is_set():\n                    return PromptRecord(\n                        record_id=None, session_id=self.config.session_id, api_id=t.api_id,\n                        model=next(a.model for a in self.config.apis if a.api_id == t.api_id),\n                        prompt_index=t.prompt_index, prompt_text=t.prompt_text,\n                        response_text=\"\", prompt_tokens=0, completion_tokens=0,\n                        finish_reason=\"\", latency_ms=0, status=RunStatus.STOPPED.value,\n                        error=\"stopped_by_user\", created_at=utc_now_iso(),\n                    )\n                api = next(a for a in self.config.apis if a.api_id == t.api_id)\n                return await self._run_task(clients[t.api_id], api, t)\n        results = await asyncio.gather(*[bounded(t) for t in tasks], return_exceptions=False)\n        records.extend(results)\n        if self._stop_event.is_set():\n            self.storage.set_session_state(self.config.session_id, \"stopped\")\n        else:\n            self.storage.set_session_state(self.config.session_id, \"completed\")\n        return records\n\nEnd file with trailing newline.",
+            "expected_output": "scheduler.py imports cleanly. partition_prompts with two same-model APIs splits indices [0,1,2,3,4] into [0,2,4] and [1,3]; with two different models each gets [0,1,2,3,4]."
+        },
+        {
+            "step_id": 6,
+            "action": "write_file",
+            "path": "main.py",
+            "spec": "Create main.py — the PySide6 GUI built on qasync. The GUI layout:\n\n1. Top bar: session name QLineEdit, 'New Session' button, 'Open Session' button, 'Export CSV' button, max_concurrency QSpinBox (1..16, default 4).\n2. Left panel: 'Prompts (one per line)' label + QPlainTextEdit.\n3. Right panel: 'API Configurations' QTableWidget with columns: api_id, base_url, api_key, model, max_tokens, temperature. Buttons below: 'Add API', 'Remove Selected API'.\n4. Center: 'Progress' QTableWidget with columns: api_id, model, prompt_index, status, latency_ms, tokens. Refreshed via a QTimer polling scheduler.inflight_counts() and storage.list_records() every 500ms while running.\n5. Bottom: 'Start' / 'Stop' buttons. 'Start' disabled while running; 'Stop' disabled while idle.\n6. A QStatusBar showing the current session_id and totals (ok/error/pending counts).\n\nBehavior:\n- On 'Start': parse prompts (split by newline, strip, drop empties, assign index = position). Read API rows into APIConfig list. Generate session_id = 'sess_' + uuid4 hex[:12]. Create DistillationConfig. Call Storage.create_session. Construct DistillationScheduler with on_progress callback that pushes (api_id, prompt_index, status, extra) onto an asyncio.Queue; the QTimer drains the queue on the Qt thread and updates the progress table. Run scheduler.run() as a qasync task.\n- On 'Stop': call scheduler.request_stop(). The running task will finish pending bounded coroutines with status STOPPED.\n- On 'Export CSV': QFileDialog.getSaveFileName, then Storage.export_csv(session_id, path).\n- 'Open Session': QFileDialog to pick a .db file or a sessions dropdown; simpler: prompt user for session_id via QInputDialog, then Storage.load_config and populate the UI.\n\nThe exact entry point and class skeleton (write this literally for the non-trivial Qt/asyncio integration):\n\nfrom __future__ import annotations\nimport asyncio\nimport sys\nimport uuid\nfrom typing import Optional\n\nfrom PySide6.QtCore import Qt, QTimer\nfrom PySide6.QtWidgets import (\n    QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPlainTextEdit,\n    QTableWidget, QTableWidgetItem, QPushButton, QLineEdit, QSpinBox, QLabel,\n    QFileDialog, QInputDialog, QStatusBar, QMessageBox, QHeaderView,\n)\nfrom qasync import QEventLoop, asyncSlot\n\nfrom models import APIConfig, DistillationConfig, PromptItem\nfrom storage import Storage\nfrom scheduler import DistillationScheduler\n\n\nclass MainWindow(QMainWindow):\n    def __init__(self, storage: Storage) -> None:\n        super().__init__()\n        self.storage = storage\n        self.setWindowTitle(\"Prompt Distiller\")\n        self.resize(1200, 760)\n        self.current_session_id: Optional[str] = None\n        self.scheduler: Optional[DistillationScheduler] = None\n        self._progress_queue: asyncio.Queue = asyncio.Queue()\n        self._poll_timer = QTimer(self)\n        self._poll_timer.setInterval(500)\n        self._poll_timer.timeout.connect(self._drain_progress)\n        self._build_ui()\n\n    def _build_ui(self) -> None:\n        central = QWidget()\n        self.setCentralWidget(central)\n        outer = QVBoxLayout(central)\n\n        # Top bar\n        top = QHBoxLayout()\n        top.addWidget(QLabel(\"Session:\"))\n        self.session_name = QLineEdit(\"session_1\")\n        top.addWidget(self.session_name)\n        self.concurrency_spin = QSpinBox()\n        self.concurrency_spin.setRange(1, 16)\n        self.concurrency_spin.setValue(4)\n        top.addWidget(QLabel(\"Concurrency:\"))\n        top.addWidget(self.concurrency_spin)\n        self.btn_export = QPushButton(\"Export CSV\")\n        self.btn_export.clicked.connect(self.on_export)\n        self.btn_open = QPushButton(\"Open Session\")\n        self.btn_open.clicked.connect(self.on_open)\n        top.addWidget(self.btn_open)\n        top.addWidget(self.btn_export)\n        top.addStretch(1)\n        outer.addLayout(top)\n\n        # Middle: prompts left, api table right\n        mid = QHBoxLayout()\n        left_box = QVBoxLayout()\n        left_box.addWidget(QLabel(\"Prompts (one per line):\"))\n        self.prompts_edit = QPlainTextEdit()\n        self.prompts_edit.setPlaceholderText(\"Enter one prompt per line\")\n        left_box.addWidget(self.prompts_edit, 1)\n        mid.addLayout(left_box, 1)\n\n        right_box = QVBoxLayout()\n        right_box.addWidget(QLabel(\"API Configurations:\"))\n        self.api_table = QTableWidget(0, 6)\n        self.api_table.setHorizontalHeaderLabels(\n            [\"api_id\", \"base_url\", \"api_key\", \"model\", \"max_tokens\", \"temperature\"]\n        )\n        self.api_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)\n        right_box.addWidget(self.api_table, 1)\n        btn_row = QHBoxLayout()\n        self.btn_add_api = QPushButton(\"Add API\")\n        self.btn_add_api.clicked.connect(self.on_add_api)\n        self.btn_remove_api = QPushButton(\"Remove Selected\")\n        self.btn_remove_api.clicked.connect(self.on_remove_api)\n        btn_row.addWidget(self.btn_add_api)\n        btn_row.addWidget(self.btn_remove_api)\n        right_box.addLayout(btn_row)\n        mid.addLayout(right_box, 2)\n        outer.addLayout(mid, 2)\n\n        # Progress table\n        outer.addWidget(QLabel(\"Progress:\"))\n        self.progress_table = QTableWidget(0, 6)\n        self.progress_table.setHorizontalHeaderLabels(\n            [\"api_id\", \"model\", \"prompt_index\", \"status\", \"latency_ms\", \"tokens\"]\n        )\n        self.progress_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)\n        outer.addWidget(self.progress_table, 2)\n\n        # Bottom controls\n        bottom = QHBoxLayout()\n        self.btn_start = QPushButton(\"Start\")\n        self.btn_start.clicked.connect(self.on_start)\n        self.btn_stop = QPushButton(\"Stop\")\n        self.btn_stop.clicked.connect(self.on_stop)\n        self.btn_stop.setEnabled(False)\n        bottom.addWidget(self.btn_start)\n        bottom.addWidget(self.btn_stop)\n        bottom.addStretch(1)\n        outer.addLayout(bottom)\n\n        self.setStatusBar(QStatusBar())\n\n    def on_add_api(self) -> None:\n        row = self.api_table.rowCount()\n        self.api_table.insertRow(row)\n        defaults = [\n            f\"api_{row+1}\", \"https://api.groq.com/openai/v1\", \"<YOUR_KEY>\",\n            \"llama-3.1-8b-instant\", \"1024\", \"0.0\",\n        ]\n        for col, val in enumerate(defaults):\n            self.api_table.setItem(row, col, QTableWidgetItem(val))\n\n    def on_remove_api(self) -> None:\n        rows = sorted({i.row() for i in self.api_table.selectedIndexes()}, reverse=True)\n        for r in rows:\n            self.api_table.removeRow(r)\n\n    def _read_apis(self) -> list[APIConfig]:\n        apis: list[APIConfig] = []\n        for r in range(self.api_table.rowCount()):\n            vals = [self.api_table.item(r, c).text() if self.api_table.item(r, c) else \"\" for c in range(6)]\n            apis.append(APIConfig(\n                api_id=vals[0].strip() or f\"api_{r+1}\",\n                base_url=vals[1].strip(),\n                api_key=vals[2].strip(),\n                model=vals[3].strip(),\n                max_tokens=int(vals[4] or 1024),\n                temperature=float(vals[5] or 0.0),\n            ))\n        return apis\n\n    def _read_prompts(self) -> list[PromptItem]:\n        raw = self.prompts_edit.toPlainText().split(\"\\n\")\n        items: list[PromptItem] = []\n        idx = 0\n        for line in raw:\n            t = line.strip()\n            if t:\n                items.append(PromptItem(index=idx, text=t))\n                idx += 1\n        return items\n\n    @asyncSlot()\n    async def on_start(self) -> None:\n        prompts = self._read_prompts()\n        apis = self._read_apis()\n        if not prompts:\n            QMessageBox.warning(self, \"No prompts\", \"Please enter at least one prompt.\")\n            return\n        if not apis:\n            QMessageBox.warning(self, \"No APIs\", \"Please add at least one API configuration.\")\n            return\n        session_id = \"sess_\" + uuid.uuid4().hex[:12]\n        self.current_session_id = session_id\n        config = DistillationConfig(\n            session_id=session_id,\n            prompts=prompts,\n            apis=apis,\n            max_concurrency=self.concurrency_spin.value(),\n        )\n        self.storage.create_session(config, self.session_name.text().strip() or session_id)\n        self.scheduler = DistillationScheduler(\n            config=config,\n            storage=self.storage,\n            on_progress=self._enqueue_progress,\n        )\n        self.btn_start.setEnabled(False)\n        self.btn_stop.setEnabled(True)\n        self._poll_timer.start()\n        try:\n            await self.scheduler.run()\n        finally:\n            self._poll_timer.stop()\n            self._drain_progress()\n            self.btn_start.setEnabled(True)\n            self.btn_stop.setEnabled(False)\n            self._refresh_status()\n\n    async def _enqueue_progress(self, api_id: str, prompt_index: int, status: str, extra: Optional[dict]) -> None:\n        await self._progress_queue.put((api_id, prompt_index, status, extra or {}))\n\n    def _drain_progress(self) -> None:\n        while not self._progress_queue.empty():\n            api_id, idx, status, extra = self._progress_queue.get_nowait()\n            self._update_progress_row(api_id, idx, status, extra)\n        if self.current_session_id:\n            self._refresh_status()\n\n    def _update_progress_row(self, api_id: str, idx: int, status: str, extra: dict) -> None:\n        for r in range(self.progress_table.rowCount()):\n            if self.progress_table.item(r, 0).text() == api_id and self.progress_table.item(r, 2).text() == str(idx):\n                self.progress_table.item(r, 3).setText(status)\n                self.progress_table.item(r, 4).setText(str(extra.get(\"latency_ms\", \"\")))\n                self.progress_table.item(r, 5).setText(str(extra.get(\"tokens\", \"\")))\n                return\n        row = self.progress_table.rowCount()\n        self.progress_table.insertRow(row)\n        model = \"\"\n        if self.scheduler is not None:\n            for a in self.scheduler.config.apis:\n                if a.api_id == api_id:\n                    model = a.model\n                    break\n        vals = [api_id, model, str(idx), status, str(extra.get(\"latency_ms\", \"\")), str(extra.get(\"tokens\", \"\"))]\n        for c, v in enumerate(vals):\n            self.progress_table.setItem(row, c, QTableWidgetItem(v))\n\n    def _refresh_status(self) -> None:\n        if not self.current_session_id:\n            return\n        counts = self.storage.count_by_status(self.current_session_id)\n        self.statusBar().showMessage(\n            f\"session={self.current_session_id}  ok={counts.get('ok',0)} \"\n            f\"error={counts.get('error',0)} stopped={counts.get('stopped',0)}\"\n        )\n\n    def on_stop(self) -> None:\n        if self.scheduler is not None:\n            self.scheduler.request_stop()\n\n    def on_export(self) -> None:\n        if not self.current_session_id:\n            QMessageBox.information(self, \"Export\", \"No active session to export.\")\n            return\n        path, _ = QFileDialog.getSaveFileName(self, \"Export CSV\", \"distillation.csv\", \"CSV (*.csv)\")\n        if path:\n            n = self.storage.export_csv(self.current_session_id, path)\n            QMessageBox.information(self, \"Export\", f\"Exported {n} records to {path}.\")\n\n    def on_open(self) -> None:\n        sid, ok = QInputDialog.getText(self, \"Open Session\", \"Session ID:\")\n        if not ok or not sid.strip():\n            return\n        cfg = self.storage.load_config(sid.strip())\n        if cfg is None:\n            QMessageBox.warning(self, \"Open\", f\"No session with id {sid}.\")\n            return\n        self.current_session_id = sid.strip()\n        self.prompts_edit.setPlainText(\"\\n\".join(p.text for p in cfg.prompts))\n        self.api_table.setRowCount(0)\n        for a in cfg.apis:\n            row = self.api_table.rowCount()\n            self.api_table.insertRow(row)\n            for c, v in enumerate([a.api_id, a.base_url, a.api_key, a.model, str(a.max_tokens), str(a.temperature)]):\n                self.api_table.setItem(row, c, QTableWidgetItem(v))\n        self.concurrency_spin.setValue(cfg.max_concurrency)\n        self._refresh_status()\n\n\ndef main() -> int:\n    app = QApplication(sys.argv)\n    loop = QEventLoop(app)\n    asyncio.set_event_loop(loop)\n    storage = Storage(\"distillation.db\")\n    win = MainWindow(storage)\n    win.show()\n    with loop:\n        loop.run_forever()\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n\nEnd file with trailing newline.",
+            "expected_output": "main.py imports cleanly; QApplication + MainWindow constructible; running main() shows the window and does not block import."
+        },
+        {
+            "step_id": 7,
+            "action": "write_file",
+            "path": "tests/conftest.py",
+            "spec": "Create tests/conftest.py with shared fixtures. Literal contents:\n\nfrom __future__ import annotations\nimport asyncio\nimport sqlite3\nimport tempfile\nfrom pathlib import Path\n\nimport pytest\n\nfrom models import APIConfig, DistillationConfig, PromptItem\nfrom storage import Storage\n\n\n@pytest.fixture\ndef tmp_db_path(tmp_path: Path) -> Path:\n    return tmp_path / \"test.db\"\n\n\n@pytest.fixture\ndef storage(tmp_db_path: Path) -> Storage:\n    return Storage(str(tmp_db_path))\n\n\n@pytest.fixture\ndef sample_prompts() -> list[PromptItem]:\n    return [PromptItem(index=i, text=f\"prompt {i}\") for i in range(5)]\n\n\n@pytest.fixture\ndef two_same_model_apis() -> list[APIConfig]:\n    return [\n        APIConfig(api_id=\"a1\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k1\", model=\"llama-3.1-8b-instant\"),\n        APIConfig(api_id=\"a2\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k2\", model=\"LLAMA-3.1-8B-Instant\"),\n    ]\n\n\n@pytest.fixture\ndef two_diff_model_apis() -> list[APIConfig]:\n    return [\n        APIConfig(api_id=\"a1\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k1\", model=\"llama-3.1-8b-instant\"),\n        APIConfig(api_id=\"a2\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k2\", model=\"mixtral-8x7b\"),\n    ]\n\n\n@pytest.fixture\ndef config_same_model(sample_prompts, two_same_model_apis) -> DistillationConfig:\n    return DistillationConfig(session_id=\"sess_test\", prompts=sample_prompts, apis=two_same_model_apis, max_concurrency=2)\n\n\n@pytest.fixture\ndef config_diff_model(sample_prompts, two_diff_model_apis) -> DistillationConfig:\n    return DistillationConfig(session_id=\"sess_test2\", prompts=sample_prompts, apis=two_diff_model_apis, max_concurrency=2)\n",
+            "expected_output": "conftest.py imports cleanly; all fixtures usable by downstream tests."
+        },
+        {
+            "step_id": 8,
+            "action": "write_file",
+            "path": "tests/test_models.py",
+            "spec": "Create tests/test_models.py with these exact tests:\n\nfrom models import APIConfig, PromptItem, DistillationConfig, RunStatus, utc_now_iso\n\n\ndef test_normalized_model_lowercases_and_strips():\n    a = APIConfig(api_id=\"a1\", base_url=\"u\", api_key=\"k\", model=\"  LLaMA-3.1-8B \")\n    assert a.normalized_model == \"llama-3.1-8b\"\n\n\ndef test_normalized_model_case_insensitive_equality():\n    a = APIConfig(api_id=\"a1\", base_url=\"u\", api_key=\"k\", model=\"llama\")\n    b = APIConfig(api_id=\"a2\", base_url=\"u\", api_key=\"k\", model=\"LLAMA\")\n    assert a.normalized_model == b.normalized_model\n\n\ndef test_prompt_item_index_preserved():\n    p = PromptItem(index=7, text=\"hi\")\n    assert p.index == 7 and p.text == \"hi\"\n\n\ndef test_config_defaults():\n    c = DistillationConfig(session_id=\"s\")\n    assert c.max_concurrency == 4\n    assert c.max_retries == 4\n    assert c.backoff_base == 0.5\n    assert c.backoff_cap == 30.0\n\n\ndef test_utc_now_iso_returns_string():\n    s = utc_now_iso()\n    assert isinstance(s, str) and \"T\" in s\n",
+            "expected_output": "pytest tests/test_models.py passes with exit 0."
+        },
+        {
+            "step_id": 9,
+            "action": "write_file",
+            "path": "tests/test_storage.py",
+            "spec": "Create tests/test_storage.py with these exact tests:\n\nfrom models import PromptRecord, DistillationConfig, APIConfig, PromptItem\n\n\ndef test_create_session_and_load_config_roundtrip(storage, sample_prompts, two_same_model_apis):\n    cfg = DistillationConfig(session_id=\"sess1\", prompts=sample_prompts, apis=two_same_model_apis, max_concurrency=3)\n    storage.create_session(cfg, \"my session\")\n    loaded = storage.load_config(\"sess1\")\n    assert loaded is not None\n    assert loaded.session_id == \"sess1\"\n    assert len(loaded.prompts) == 5\n    assert loaded.prompts[2].text == \"prompt 2\"\n    assert len(loaded.apis) == 2\n    assert loaded.apis[0].api_id == \"a1\"\n    assert loaded.max_concurrency == 3\n\n\ndef test_insert_and_list_records(storage):\n    cfg = DistillationConfig(session_id=\"sess2\", prompts=[PromptItem(index=0, text=\"hi\")], apis=[])\n    storage.create_session(cfg, \"s\")\n    rec = PromptRecord(\n        record_id=None, session_id=\"sess2\", api_id=\"a1\", model=\"llama\", prompt_index=0,\n        prompt_text=\"hi\", response_text=\"hello\", prompt_tokens=2, completion_tokens=3,\n        finish_reason=\"stop\", latency_ms=42, status=\"ok\", error=None, created_at=\"2024-01-01T00:00:00Z\",\n    )\n    rid = storage.insert_record(rec)\n    assert rid > 0\n    records = storage.list_records(\"sess2\")\n    assert len(records) == 1\n    assert records[0].response_text == \"hello\"\n    assert records[0].prompt_tokens == 2\n\n\ndef test_completed_indices(storage):\n    cfg = DistillationConfig(session_id=\"sess3\", prompts=[PromptItem(index=i, text=f\"p{i}\") for i in range(3)], apis=[])\n    storage.create_session(cfg, \"s\")\n    for idx in (0, 2):\n        rec = PromptRecord(\n            record_id=None, session_id=\"sess3\", api_id=\"a1\", model=\"llama\", prompt_index=idx,\n            prompt_text=f\"p{idx}\", response_text=\"r\", prompt_tokens=1, completion_tokens=1,\n            finish_reason=\"stop\", latency_ms=10, status=\"ok\", error=None, created_at=\"2024-01-01T00:00:00Z\",\n        )\n        storage.insert_record(rec)\n    # error record should not count as completed\n    err_rec = PromptRecord(\n        record_id=None, session_id=\"sess3\", api_id=\"a1\", model=\"llama\", prompt_index=1,\n        prompt_text=\"p1\", response_text=\"\", prompt_tokens=0, completion_tokens=0,\n        finish_reason=\"\", latency_ms=5, status=\"error\", error=\"boom\", created_at=\"2024-01-01T00:00:00Z\",\n    )\n    storage.insert_record(err_rec)\n    completed = storage.completed_indices(\"sess3\", \"a1\")\n    assert completed == {0, 2}\n\n\ndef test_count_by_status(storage):\n    cfg = DistillationConfig(session_id=\"sess4\", prompts=[PromptItem(index=i, text=f\"p{i}\") for i in range(2)], apis=[])\n    storage.create_session(cfg, \"s\")\n    for idx in range(2):\n        storage.insert_record(PromptRecord(\n            record_id=None, session_id=\"sess4\", api_id=\"a1\", model=\"m\", prompt_index=idx,\n            prompt_text=\"p\", response_text=\"r\", prompt_tokens=1, completion_tokens=1,\n            finish_reason=\"stop\", latency_ms=1, status=\"ok\", error=None, created_at=\"2024-01-01T00:00:00Z\",\n        ))\n    counts = storage.count_by_status(\"sess4\")\n    assert counts.get(\"ok\") == 2\n\n\ndef test_export_csv(storage, tmp_path):\n    cfg = DistillationConfig(session_id=\"sess5\", prompts=[PromptItem(index=0, text=\"hi\")], apis=[])\n    storage.create_session(cfg, \"s\")\n    storage.insert_record(PromptRecord(\n        record_id=None, session_id=\"sess5\", api_id=\"a1\", model=\"m\", prompt_index=0,\n        prompt_text=\"hi\", response_text=\"hello\", prompt_tokens=1, completion_tokens=1,\n        finish_reason=\"stop\", latency_ms=12, status=\"ok\", error=None, created_at=\"2024-01-01T00:00:00Z\",\n    ))\n    out = tmp_path / \"out.csv\"\n    n = storage.export_csv(\"sess5\", str(out))\n    assert n == 1\n    text = out.read_text(encoding=\"utf-8\")\n    assert \"api_id\" in text and \"hello\" in text\n\n\ndef test_set_session_state(storage):\n    cfg = DistillationConfig(session_id=\"sess6\", prompts=[], apis=[])\n    storage.create_session(cfg, \"s\")\n    storage.set_session_state(\"sess6\", \"running\")\n    sess = storage.get_session(\"sess6\")\n    assert sess is not None and sess.state == \"running\"\n",
+            "expected_output": "pytest tests/test_storage.py passes with exit 0, 0 failures."
+        },
+        {
+            "step_id": 10,
+            "action": "write_file",
+            "path": "tests/test_api_client.py",
+            "spec": "Create tests/test_api_client.py using respx to mock httpx. Literal contents:\n\nfrom __future__ import annotations\nimport pytest\nimport respx\nimport httpx\n\nfrom models import APIConfig\nfrom api_client import APIClient\n\n\n@pytest.mark.asyncio\nasync def test_complete_success():\n    api = APIConfig(api_id=\"a1\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k\", model=\"llama\")\n    client = APIClient(api, max_retries=0)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").respond(\n            json={\n                \"choices\": [{\"message\": {\"content\": \"hello world\"}, \"finish_reason\": \"stop\"}],\n                \"usage\": {\"prompt_tokens\": 3, \"completion_tokens\": 2},\n            }\n        )\n        result = await client.complete(\"hi\")\n    assert result.ok is True\n    assert result.text == \"hello world\"\n    assert result.prompt_tokens == 3\n    assert result.completion_tokens == 2\n    assert result.finish_reason == \"stop\"\n    assert result.latency_ms >= 0\n\n\n@pytest.mark.asyncio\nasync def test_complete_retries_on_429_then_succeeds():\n    api = APIConfig(api_id=\"a1\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k\", model=\"llama\")\n    client = APIClient(api, max_retries=3, backoff_base=0.01, backoff_cap=0.05)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        route = mock.post(\"/openai/v1/chat/completions\")\n        route.respond(status_code=429, json={\"error\": \"rate\"})\n        route.side_effect = [\n            httpx.Response(429, json={\"error\": \"rate\"}),\n            httpx.Response(429, json={\"error\": \"rate\"}),\n            httpx.Response(200, json={\n                \"choices\": [{\"message\": {\"content\": \"ok\"}, \"finish_reason\": \"stop\"}],\n                \"usage\": {\"prompt_tokens\": 1, \"completion_tokens\": 1},\n            }),\n        ]\n        result = await client.complete(\"hi\")\n    assert result.ok is True\n    assert result.text == \"ok\"\n\n\n@pytest.mark.asyncio\nasync def test_complete_failure_after_max_retries():\n    api = APIConfig(api_id=\"a1\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k\", model=\"llama\")\n    client = APIClient(api, max_retries=2, backoff_base=0.01, backoff_cap=0.05)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").respond(status_code=500, json={\"error\": \"server\"})\n        result = await client.complete(\"hi\")\n    assert result.ok is False\n    assert result.error is not None and \"HTTPStatusError\" in result.error\n\n\n@pytest.mark.asyncio\nasync def test_complete_network_error():\n    api = APIConfig(api_id=\"a1\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k\", model=\"llama\")\n    client = APIClient(api, max_retries=1, backoff_base=0.01, backoff_cap=0.05)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").mock(side_effect=httpx.ConnectError(\"boom\"))\n        result = await client.complete(\"hi\")\n    assert result.ok is False\n    assert \"ConnectError\" in (result.error or \"\")\n\n\ndef test_backoff_math():\n    api = APIConfig(api_id=\"a1\", base_url=\"u\", api_key=\"k\", model=\"m\")\n    client = APIClient(api, backoff_base=0.5, backoff_cap=30.0)\n    assert client._compute_backoff(0) == 0.5\n    assert client._compute_backoff(1) == 1.0\n    assert client._compute_backoff(2) == 2.0\n    assert client._compute_backoff(3) == 4.0\n    assert client._compute_backoff(10) == 30.0  # capped\n\n\ndef test_chat_url_construction():\n    a1 = APIConfig(api_id=\"a\", base_url=\"https://api.groq.com/openai/v1\", api_key=\"k\", model=\"m\")\n    a2 = APIConfig(api_id=\"b\", base_url=\"https://api.groq.com/openai/v1/\", api_key=\"k\", model=\"m\")\n    a3 = APIConfig(api_id=\"c\", base_url=\"https://api.groq.com\", api_key=\"k\", model=\"m\")\n    c1 = APIClient(a1)\n    c2 = APIClient(a2)\n    c3 = APIClient(a3)\n    assert c1._chat_url() == \"https://api.groq.com/openai/v1/chat/completions\"\n    assert c2._chat_url() == \"https://api.groq.com/openai/v1/chat/completions\"\n    assert c3._chat_url() == \"https://api.groq.com/v1/chat/completions\"\n",
+            "expected_output": "pytest tests/test_api_client.py passes; backoff math and URL construction correct."
+        },
+        {
+            "step_id": 11,
+            "action": "write_file",
+            "path": "tests/test_scheduler.py",
+            "spec": "Create tests/test_scheduler.py with focus on the partition algorithm and a mocked end-to-end run. Literal contents:\n\nfrom __future__ import annotations\nimport pytest\nimport respx\nimport httpx\n\nfrom models import APIConfig, DistillationConfig, PromptItem\nfrom scheduler import DistillationScheduler, partition_prompts\nfrom storage import Storage\n\n\ndef test_partition_same_model_round_robin(two_same_model_apis, sample_prompts):\n    assignment = partition_prompts(two_same_model_apis, sample_prompts)\n    assert set(assignment.keys()) == {\"a1\", \"a2\"}\n    # Round-robin: a1 gets [0,2,4], a2 gets [1,3]\n    assert assignment[\"a1\"] == [0, 2, 4]\n    assert assignment[\"a2\"] == [1, 3]\n    # No overlap\n    assert set(assignment[\"a1\"]).isdisjoint(set(assignment[\"a2\"]))\n    # Union covers all\n    assert sorted(assignment[\"a1\"] + assignment[\"a2\"]) == [0, 1, 2, 3, 4]\n\n\ndef test_partition_different_models_full_list(two_diff_model_apis, sample_prompts):\n    assignment = partition_prompts(two_diff_model_apis, sample_prompts)\n    assert assignment[\"a1\"] == [0, 1, 2, 3, 4]\n    assert assignment[\"a2\"] == [0, 1, 2, 3, 4]\n\n\ndef test_partition_three_same_model(two_same_model_apis, sample_prompts):\n    a3 = APIConfig(api_id=\"a3\", base_url=\"u\", api_key=\"k\", model=\"llama-3.1-8b-instant\")\n    apis = two_same_model_apis + [a3]\n    assignment = partition_prompts(apis, sample_prompts)\n    assert assignment[\"a1\"] == [0, 3]\n    assert assignment[\"a2\"] == [1, 4]\n    assert assignment[\"a3\"] == [2]\n\n\ndef test_partition_mixed_same_and_diff(sample_prompts):\n    apis = [\n        APIConfig(api_id=\"a1\", base_url=\"u\", api_key=\"k\", model=\"llama\"),\n        APIConfig(api_id=\"a2\", base_url=\"u\", api_key=\"k\", model=\"LLAMA\"),  # same as a1\n        APIConfig(api_id=\"a3\", base_url=\"u\", api_key=\"k\", model=\"mixtral\"),  # different\n    ]\n    assignment = partition_prompts(apis, sample_prompts)\n    assert assignment[\"a1\"] == [0, 2, 4]\n    assert assignment[\"a2\"] == [1, 3]\n    assert assignment[\"a3\"] == [0, 1, 2, 3, 4]\n\n\ndef test_partition_empty_prompts(two_same_model_apis):\n    assignment = partition_prompts(two_same_model_apis, [])\n    assert assignment == {\"a1\": [], \"a2\": []}\n\n\ndef test_partition_empty_apis(sample_prompts):\n    assignment = partition_prompts([], sample_prompts)\n    assert assignment == {}\n\n\n@pytest.mark.asyncio\nasync def test_run_end_to_end_with_mock(storage, config_diff_model):\n    storage.create_session(config_diff_model, \"test\")\n    sched = DistillationScheduler(config=config_diff_model, storage=storage)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").respond(\n            json={\n                \"choices\": [{\"message\": {\"content\": \"resp\"}, \"finish_reason\": \"stop\"}],\n                \"usage\": {\"prompt_tokens\": 1, \"completion_tokens\": 1},\n            }\n        )\n        records = await sched.run()\n    # 5 prompts * 2 different-model apis = 10 records\n    assert len(records) == 10\n    assert all(r.status == \"ok\" for r in records)\n    counts = storage.count_by_status(config_diff_model.session_id)\n    assert counts.get(\"ok\") == 10\n\n\n@pytest.mark.asyncio\nasync def test_run_same_model_no_duplicate_prompts(storage, config_same_model):\n    storage.create_session(config_same_model, \"test\")\n    sched = DistillationScheduler(config=config_same_model, storage=storage)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").respond(\n            json={\n                \"choices\": [{\"message\": {\"content\": \"resp\"}, \"finish_reason\": \"stop\"}],\n                \"usage\": {\"prompt_tokens\": 1, \"completion_tokens\": 1},\n            }\n        )\n        records = await sched.run()\n    # 5 prompts split across 2 same-model apis = 5 records total\n    assert len(records) == 5\n    indices = sorted(r.prompt_index for r in records)\n    assert indices == [0, 1, 2, 3, 4]\n    # each prompt index appears exactly once\n    assert len(set(r.prompt_index for r in records)) == 5\n\n\n@pytest.mark.asyncio\nasync def test_run_resumes_skips_completed(storage, config_same_model):\n    storage.create_session(config_same_model, \"test\")\n    # Pre-insert one completed record for api a1, prompt 0\n    from models import PromptRecord, utc_now_iso\n    storage.insert_record(PromptRecord(\n        record_id=None, session_id=config_same_model.session_id, api_id=\"a1\", model=\"llama-3.1-8b-instant\",\n        prompt_index=0, prompt_text=\"prompt 0\", response_text=\"done\", prompt_tokens=1,\n        completion_tokens=1, finish_reason=\"stop\", latency_ms=1, status=\"ok\", error=None,\n        created_at=utc_now_iso(),\n    ))\n    sched = DistillationScheduler(config=config_same_model, storage=storage)\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").respond(\n            json={\"choices\": [{\"message\": {\"content\": \"r\"}, \"finish_reason\": \"stop\"}],\n                  \"usage\": {\"prompt_tokens\": 1, \"completion_tokens\": 1}}\n        )\n        records = await sched.run()\n    # a1 should not re-run prompt 0; a2 still runs its share (indices 1,3)\n    a1_indices = sorted(r.prompt_index for r in records if r.api_id == \"a1\")\n    a2_indices = sorted(r.prompt_index for r in records if r.api_id == \"a2\")\n    assert 0 not in a1_indices\n    assert a2_indices == [1, 3]\n\n\n@pytest.mark.asyncio\nasync def test_run_stop_marks_remaining_stopped(storage, config_diff_model):\n    storage.create_session(config_diff_model, \"test\")\n    progress = []\n    async def on_progress(api_id, idx, status, extra):\n        progress.append((api_id, idx, status))\n    sched = DistillationScheduler(config=config_diff_model, storage=storage, on_progress=on_progress)\n    sched.request_stop()  # stop before any task starts\n    with respx.mock(base_url=\"https://api.groq.com\") as mock:\n        mock.post(\"/openai/v1/chat/completions\").respond(\n            json={\"choices\": [{\"message\": {\"content\": \"r\"}, \"finish_reason\": \"stop\"}],\n                  \"usage\": {\"prompt_tokens\": 1, \"completion_tokens\": 1}}\n        )\n        records = await sched.run()\n    assert all(r.status == \"stopped\" for r in records)\n    sess = storage.get_session(config_diff_model.session_id)\n    assert sess.state == \"stopped\"\n",
+            "expected_output": "pytest tests/test_scheduler.py passes; partition algorithm and end-to-end run are correct."
+        },
+        {
+            "step_id": 12,
+            "action": "write_file",
+            "path": "tests/test_gui_smoke.py",
+            "spec": "Create tests/test_gui_smoke.py using pytest-qt to verify the GUI constructs and basic interactions work. Literal contents:\n\nfrom __future__ import annotations\nimport pytest\nfrom PySide6.QtWidgets import QApplication\n\nfrom models import Storage  # noqa: F401  (just ensures import works)\nfrom storage import Storage as StorageCls\nfrom main import MainWindow\n\n\ndef test_main_window_constructs(qtbot):\n    storage = StorageCls(\":memory:\")\n    win = MainWindow(storage)\n    qtbot.addWidget(win)\n    assert win.windowTitle() == \"Prompt Distiller\"\n    assert win.api_table.columnCount() == 6\n    assert win.progress_table.columnCount() == 6\n    assert win.btn_start.isEnabled()\n    assert not win.btn_stop.isEnabled()\n\n\ndef test_add_api_row(qtbot):\n    storage = StorageCls(\":memory:\")\n    win = MainWindow(storage)\n    qtbot.addWidget(win)\n    assert win.api_table.rowCount() == 0\n    win.on_add_api()\n    assert win.api_table.rowCount() == 1\n    assert win.api_table.item(0, 0).text() == \"api_1\"\n    assert win.api_table.item(0, 3).text() == \"llama-3.1-8b-instant\"\n\n\ndef test_read_prompts_skips_empty_lines(qtbot):\n    storage = StorageCls(\":memory:\")\n    win = MainWindow(storage)\n    qtbot.addWidget(win)\n    win.prompts_edit.setPlainText(\"hello\\n\\n  world  \\n\")\n    prompts = win._read_prompts()\n    assert len(prompts) == 2\n    assert prompts[0].index == 0 and prompts[0].text == \"hello\"\n    assert prompts[1].index == 1 and prompts[1].text == \"world\"\n\n\ndef test_read_apis_parses_table(qtbot):\n    storage = StorageCls(\":memory:\")\n    win = MainWindow(storage)\n    qtbot.addWidget(win)\n    win.on_add_api()\n    apis = win._read_apis()\n    assert len(apis) == 1\n    assert apis[0].api_id == \"api_1\"\n    assert apis[0].model == \"llama-3.1-8b-instant\"\n    assert apis[0].max_tokens == 1024\n    assert apis[0].temperature == 0.0\n",
+            "expected_output": "pytest tests/test_gui_smoke.py passes; GUI constructs and basic interactions work."
+        }
+    ],
+    "checkpoints": [
+        {
+            "after_step_id": 2,
+            "name": "models_module_complete",
+            "requirements_covered": [
+                "REQ-1"
+            ],
+            "verification_contract": {
+                "environment": {
+                    "python_version": "3.11.x",
+                    "seed": 42,
+                    "env_vars": {}
+                },
+                "witnesses": [
+                    {
+                        "id": "W-L0-1",
+                        "layer": "L0",
+                        "requirement": "REQ-1",
+                        "kind": "syntax_check",
+                        "command": "python -m compileall -q models.py",
+                        "pass_when": {
+                            "exit_code": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stderr"
+                        ]
+                    },
+                    {
+                        "id": "W-L3-1",
+                        "layer": "L3",
+                        "requirement": "REQ-1",
+                        "kind": "unit_test",
+                        "command": "pytest tests/test_models.py --junitxml=reports/models.xml -q",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/models.xml"
+                        ]
+                    }
+                ],
+                "traceability_matrix": {
+                    "REQ-1": [
+                        "W-L0-1",
+                        "W-L3-1"
+                    ]
+                },
+                "verdict_policy": {
+                    "all_witnesses_must_pass": true,
+                    "all_requirements_must_trace": true,
+                    "min_layer_for_pass": "L3"
+                }
+            }
+        },
+        {
+            "after_step_id": 3,
+            "name": "storage_module_complete",
+            "requirements_covered": [
+                "REQ-1",
+                "REQ-6",
+                "REQ-9"
+            ],
+            "verification_contract": {
+                "environment": {
+                    "python_version": "3.11.x",
+                    "seed": 42,
+                    "env_vars": {}
+                },
+                "witnesses": [
+                    {
+                        "id": "W-L0-2",
+                        "layer": "L0",
+                        "requirement": "REQ-6",
+                        "kind": "syntax_check",
+                        "command": "python -m compileall -q storage.py",
+                        "pass_when": {
+                            "exit_code": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stderr"
+                        ]
+                    },
+                    {
+                        "id": "W-L3-2",
+                        "layer": "L3",
+                        "requirement": "REQ-6",
+                        "kind": "unit_test",
+                        "command": "pytest tests/test_storage.py --junitxml=reports/storage.xml -q",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/storage.xml"
+                        ]
+                    }
+                ],
+                "traceability_matrix": {
+                    "REQ-1": [
+                        "W-L3-1"
+                    ],
+                    "REQ-6": [
+                        "W-L0-2",
+                        "W-L3-2"
+                    ],
+                    "REQ-9": [
+                        "W-L3-2"
+                    ]
+                },
+                "verdict_policy": {
+                    "all_witnesses_must_pass": true,
+                    "all_requirements_must_trace": true,
+                    "min_layer_for_pass": "L3"
+                }
+            }
+        },
+        {
+            "after_step_id": 4,
+            "name": "api_client_module_complete",
+            "requirements_covered": [
+                "REQ-2"
+            ],
+            "verification_contract": {
+                "environment": {
+                    "python_version": "3.11.x",
+                    "seed": 42,
+                    "env_vars": {}
+                },
+                "witnesses": [
+                    {
+                        "id": "W-L0-3",
+                        "layer": "L0",
+                        "requirement": "REQ-2",
+                        "kind": "syntax_check",
+                        "command": "python -m compileall -q api_client.py",
+                        "pass_when": {
+                            "exit_code": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stderr"
+                        ]
+                    },
+                    {
+                        "id": "W-L3-3",
+                        "layer": "L3",
+                        "requirement": "REQ-2",
+                        "kind": "unit_test",
+                        "command": "pytest tests/test_api_client.py --junitxml=reports/api_client.xml -q",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/api_client.xml"
+                        ]
+                    }
+                ],
+                "traceability_matrix": {
+                    "REQ-2": [
+                        "W-L0-3",
+                        "W-L3-3"
+                    ]
+                },
+                "verdict_policy": {
+                    "all_witnesses_must_pass": true,
+                    "all_requirements_must_trace": true,
+                    "min_layer_for_pass": "L3"
+                }
+            }
+        },
+        {
+            "after_step_id": 5,
+            "name": "scheduler_module_complete",
+            "requirements_covered": [
+                "REQ-3",
+                "REQ-4",
+                "REQ-5"
+            ],
+            "verification_contract": {
+                "environment": {
+                    "python_version": "3.11.x",
+                    "seed": 42,
+                    "env_vars": {}
+                },
+                "witnesses": [
+                    {
+                        "id": "W-L0-4",
+                        "layer": "L0",
+                        "requirement": "REQ-3",
+                        "kind": "syntax_check",
+                        "command": "python -m compileall -q scheduler.py",
+                        "pass_when": {
+                            "exit_code": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stderr"
+                        ]
+                    },
+                    {
+                        "id": "W-L3-4",
+                        "layer": "L3",
+                        "requirement": "REQ-3",
+                        "kind": "unit_test",
+                        "command": "pytest tests/test_scheduler.py --junitxml=reports/scheduler.xml -q",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/scheduler.xml"
+                        ]
+                    }
+                ],
+                "traceability_matrix": {
+                    "REQ-3": [
+                        "W-L0-4",
+                        "W-L3-4"
+                    ],
+                    "REQ-4": [
+                        "W-L3-4"
+                    ],
+                    "REQ-5": [
+                        "W-L3-4"
+                    ]
+                },
+                "verdict_policy": {
+                    "all_witnesses_must_pass": true,
+                    "all_requirements_must_trace": true,
+                    "min_layer_for_pass": "L3"
+                }
+            }
+        },
+        {
+            "after_step_id": 6,
+            "name": "gui_module_complete",
+            "requirements_covered": [
+                "REQ-7",
+                "REQ-8"
+            ],
+            "verification_contract": {
+                "environment": {
+                    "python_version": "3.11.x",
+                    "seed": 42,
+                    "env_vars": {
+                        "QT_QPA_PLATFORM": "offscreen"
+                    }
+                },
+                "witnesses": [
+                    {
+                        "id": "W-L0-5",
+                        "layer": "L0",
+                        "requirement": "REQ-7",
+                        "kind": "syntax_check",
+                        "command": "python -m compileall -q main.py",
+                        "pass_when": {
+                            "exit_code": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stderr"
+                        ]
+                    },
+                    {
+                        "id": "W-L3-5",
+                        "layer": "L3",
+                        "requirement": "REQ-7",
+                        "kind": "unit_test",
+                        "command": "QT_QPA_PLATFORM=offscreen pytest tests/test_gui_smoke.py --junitxml=reports/gui.xml -q",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/gui.xml"
+                        ]
+                    }
+                ],
+                "traceability_matrix": {
+                    "REQ-7": [
+                        "W-L0-5",
+                        "W-L3-5"
+                    ],
+                    "REQ-8": [
+                        "W-L3-5"
+                    ]
+                },
+                "verdict_policy": {
+                    "all_witnesses_must_pass": true,
+                    "all_requirements_must_trace": true,
+                    "min_layer_for_pass": "L3"
+                }
+            }
+        },
+        {
+            "after_step_id": 12,
+            "name": "full_system_integration",
+            "requirements_covered": [
+                "REQ-1",
+                "REQ-2",
+                "REQ-3",
+                "REQ-4",
+                "REQ-5",
+                "REQ-6",
+                "REQ-7",
+                "REQ-8",
+                "REQ-9"
+            ],
+            "verification_contract": {
+                "environment": {
+                    "python_version": "3.11.x",
+                    "seed": 42,
+                    "env_vars": {
+                        "QT_QPA_PLATFORM": "offscreen"
+                    }
+                },
+                "witnesses": [
+                    {
+                        "id": "W-L0-6",
+                        "layer": "L0",
+                        "requirement": "REQ-1",
+                        "kind": "syntax_check",
+                        "command": "python -m compileall -q models.py storage.py api_client.py scheduler.py main.py",
+                        "pass_when": {
+                            "exit_code": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stderr"
+                        ]
+                    },
+                    {
+                        "id": "W-L3-6",
+                        "layer": "L3",
+                        "requirement": "REQ-3",
+                        "kind": "unit_test",
+                        "command": "pytest tests/ --junitxml=reports/full.xml -q -p no:cacheprovider",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/full.xml"
+                        ]
+                    },
+                    {
+                        "id": "W-L5-1",
+                        "layer": "L5",
+                        "requirement": "REQ-3",
+                        "kind": "integration_test",
+                        "command": "pytest tests/test_scheduler.py::test_run_same_model_no_duplicate_prompts tests/test_scheduler.py::test_run_end_to_end_with_mock tests/test_scheduler.py::test_run_resumes_skips_completed -v --junitxml=reports/integration.xml",
+                        "pass_when": {
+                            "exit_code": 0,
+                            "junit_failures": 0,
+                            "junit_errors": 0
+                        },
+                        "evidence_capture": [
+                            "exit_code",
+                            "stdout",
+                            "reports/integration.xml"
+                        ]
+                    }
+                ],
+                "traceability_matrix": {
+                    "REQ-1": [
+                        "W-L0-6",
+                        "W-L3-6"
+                    ],
+                    "REQ-2": [
+                        "W-L0-6",
+                        "W-L3-6"
+                    ],
+                    "REQ-3": [
+                        "W-L3-6",
+                        "W-L5-1"
+                    ],
+                    "REQ-4": [
+                        "W-L3-6",
+                        "W-L5-1"
+                    ],
+                    "REQ-5": [
+                        "W-L3-6",
+                        "W-L5-1"
+                    ],
+                    "REQ-6": [
+                        "W-L0-6",
+                        "W-L3-6"
+                    ],
+                    "REQ-7": [
+                        "W-L0-6",
+                        "W-L3-6"
+                    ],
+                    "REQ-8": [
+                        "W-L3-6"
+                    ],
+                    "REQ-9": [
+                        "W-L3-6",
+                        "W-L5-1"
+                    ]
+                },
+                "verdict_policy": {
+                    "all_witnesses_must_pass": true,
+                    "all_requirements_must_trace": true,
+                    "min_layer_for_pass": "L5"
+                }
+            }
+        }
+    ]
+}

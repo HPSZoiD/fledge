@@ -1,0 +1,64 @@
+{
+    "project_name": "local-job-queue",
+    "objective": "Build a concurrent, SQLite-backed job queue with atomic claim, exponential backoff retry, and thread pool using only Python 3.11 stdlib.",
+    "global_context": {
+        "tech_stack": [
+            "Python 3.11",
+            "sqlite3",
+            "threading",
+            "queue",
+            "time",
+            "dataclasses",
+            "typing"
+        ],
+        "file_structure": "db.py\njob_queue.py\ntest_queue.py",
+        "conventions": "PEP 8, all database writes wrapped in transactions (with conn:), WAL mode enabled, functions accept sqlite3.Connection, public API in job_queue.py, test uses monkey-patched claim function for double-claim detection."
+    },
+    "steps": [
+        {
+            "step_id": 1,
+            "action": "write_file",
+            "path": "db.py",
+            "spec": "Create the persistence layer file db.py. It must contain:\\n\\n- imports: sqlite3, time, typing.Optional, typing.Tuple\\n- Function init_db(db_path: str) -> None:\\n    Opens a connection, sets PRAGMA journal_mode=WAL;, creates jobs table, closes.\\n    Exact code:\\n\\n```python\\ndef init_db(db_path: str) -> None:\\n    conn = sqlite3.connect(db_path)\\n    conn.execute(\\\"PRAGMA journal_mode=WAL;\\\")\\n    conn.execute(\\\"\\\"\\\"\\n        CREATE TABLE IF NOT EXISTS jobs (\\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\\n            payload TEXT NOT NULL,\\n            status TEXT NOT NULL DEFAULT 'pending',\\n            attempts INTEGER NOT NULL DEFAULT 0,\\n            max_attempts INTEGER NOT NULL DEFAULT 3,\\n            next_retry_at REAL,\\n            created_at REAL NOT NULL,\\n            last_error TEXT\\n        )\\n    \\\"\\\"\\\")\\n    conn.commit()\\n    conn.close()\\n```\\n\\n- Function connect(db_path: str) -> sqlite3.Connection:\\n    Returns a new connection, also enables WAL (PRAGMA journal_mode=WAL). Exact:\\n```python\\ndef connect(db_path: str) -> sqlite3.Connection:\\n    conn = sqlite3.connect(db_path)\\n    conn.execute(\\\"PRAGMA journal_mode=WAL;\\\")\\n    return conn\\n```\\n\\n- Function claim_next_job(conn: sqlite3.Connection) -> Optional[Tuple[int, str, int, int]]:\\n```python\\ndef claim_next_job(conn: sqlite3.Connection) -> Optional[Tuple[int, str, int, int]]:\\n    now = time.time()\\n    with conn:\\n        row = conn.execute(\\n            \\\"SELECT id, payload, attempts, max_attempts FROM jobs WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY created_at ASC LIMIT 1\\\",\\n            (now,)\\n        ).fetchone()\\n        if row is None:\\n            return None\\n        job_id, payload, attempts, max_attempts = row\\n        result = conn.execute(\\n            \\\"UPDATE jobs SET status = 'running' WHERE id = ? AND status = 'pending'\\\",\\n            (job_id,)\\n        )\\n        if result.rowcount == 0:\\n            return None\\n        return (job_id, payload, attempts, max_attempts)\\n```\\n\\n- Function mark_job_done(conn, job_id):\\n```python\\ndef mark_job_done(conn: sqlite3.Connection, job_id: int) -> None:\\n    with conn:\\n        conn.execute(\\\"UPDATE jobs SET status = 'done' WHERE id = ?\\\", (job_id,))\\n```\\n\\n- Function mark_job_failed(conn, job_id, attempts, max_attempts, error_msg):\\n```python\\ndef mark_job_failed(conn: sqlite3.Connection, job_id: int, attempts: int, max_attempts: int, error_msg: str) -> None:\\n    now = time.time()\\n    new_attempts = attempts + 1\\n    if new_attempts >= max_attempts:\\n        with conn:\\n            conn.execute(\\n                \\\"UPDATE jobs SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?\\\",\\n                (new_attempts, error_msg, job_id)\\n            )\\n    else:\\n        backoff = min(60, 2 ** new_attempts)\\n        next_retry = now + backoff\\n        with conn:\\n            conn.execute(\\n                \\\"UPDATE jobs SET status = 'pending', attempts = ?, next_retry_at = ?, last_error = ? WHERE id = ?\\\",\\n                (new_attempts, next_retry, error_msg, job_id)\\n            )\\n```\\n\\n- Function enqueue(conn, payload, max_attempts=3) -> int:\\n```python\\ndef enqueue(conn: sqlite3.Connection, payload: str, max_attempts: int = 3) -> int:\\n    now = time.time()\\n    with conn:\\n        cursor = conn.execute(\\n            \\\"INSERT INTO jobs (payload, status, attempts, max_attempts, next_retry_at, created_at) VALUES (?, 'pending', 0, ?, NULL, ?)\\\",\\n            (payload, max_attempts, now)\\n        )\\n        return cursor.lastrowid\\n```\\n\\n- Function get_job_status(conn, job_id) -> dict:\\n```python\\ndef get_job_status(conn: sqlite3.Connection, job_id: int) -> dict:\\n    row = conn.execute(\\n        \\\"SELECT id, payload, status, attempts, max_attempts, next_retry_at, created_at, last_error FROM jobs WHERE id = ?\\\",\\n        (job_id,)\\n    ).fetchone()\\n    if row is None:\\n        return {}\\n    return {\\n        \\\"id\\\": row[0],\\n        \\\"payload\\\": row[1],\\n        \\\"status\\\": row[2],\\n        \\\"attempts\\\": row[3],\\n        \\\"max_attempts\\\": row[4],\\n        \\\"next_retry_at\\\": row[5],\\n        \\\"created_at\\\": row[6],\\n        \\\"last_error\\\": row[7],\\n    }\\n```\\n\\nNo main block, only functions.",
+            "expected_output": "db.py compiles without errors, contains all functions with correct signatures and implementations."
+        },
+        {
+            "step_id": 2,
+            "action": "write_file",
+            "path": "job_queue.py",
+            "spec": "Create the queue management layer job_queue.py. It imports db, threading, time, typing (Callable, Optional). Contains:\\n\\n- Global DB_PATH = \\\"jobs.db\\\"\\n- Function init_db() that calls db.init_db(DB_PATH).\\n- Class WorkerPool:\\n```python\\nclass WorkerPool:\\n    def __init__(self, threads, stop_event):\\n        self.threads = threads\\n        self.stop_event = stop_event\\n\\n    def stop(self):\\n        self.stop_event.set()\\n\\n    def join(self):\\n        for t in self.threads:\\n            t.join()\\n```\\n\\n- Function start_workers(num_workers: int, job_fn: Callable[[str], None], claim_fn=None) -> WorkerPool:\\n    If claim_fn is None, set it to db.claim_next_job. Initialize db (call init_db). Spawn num_workers threads running the _worker function (defined in this module) with db.connect, stop_event, job_fn, and claim_fn. Threads are daemon=True. Return WorkerPool(threads, stop_event).\\n\\n- Worker function _worker (module-level private):\\n```python\\ndef _worker(conn_factory, stop_event, job_fn, claim_fn):\\n    conn = conn_factory()\\n    try:\\n        while not stop_event.is_set():\\n            job = claim_fn(conn)\\n            if job is None:\\n                # No job ready, sleep up to 1 second but wake early if stopped\\n                stop_event.wait(1)\\n                continue\\n            job_id, payload, attempts, max_attempts = job\\n            try:\\n                job_fn(payload)\\n            except Exception as e:\\n                db.mark_job_failed(conn, job_id, attempts, max_attempts, str(e))\\n            else:\\n                db.mark_job_done(conn, job_id)\\n    finally:\\n        conn.close()\\n```\\n\\n- Public enqueue(payload: str, max_attempts: int = 3) -> int:\\n    Opens a short-lived connection via db.connect(DB_PATH), calls db.enqueue, closes connection, returns job id.\\n\\n- Public get_job_status(job_id: int) -> dict:\\n    Similar, uses db.get_job_status.",
+            "expected_output": "job_queue.py provides the public API and thread pool logic, working correctly with db."
+        },
+        {
+            "step_id": 3,
+            "action": "write_file",
+            "path": "test_queue.py",
+            "spec": "Create the test harness test_queue.py. It must:\\n\\n- Import time, threading, job_queue as jq, db, os.\\n- Remove existing jobs.db if present: `if os.path.exists('jobs.db'): os.remove('jobs.db')`\\n- Define thread-safe set claimed = set() and lock claimed_lock = threading.Lock().\\n- Monkey-patch db.claim_next_job for double-claim detection:\\n```python\\noriginal_claim = db.claim_next_job\\ndef monitored_claim(conn):\\n    job = original_claim(conn)\\n    if job is not None:\\n        job_id = job[0]\\n        with claimed_lock:\\n            if job_id in claimed:\\n                raise AssertionError(f\\\"Job {job_id} double-claimed!\\\")\\n            claimed.add(job_id)\\n    return job\\n```\\n- Initialize database: jq.init_db().\\n- Enqueue 10 jobs with payloads '0'..'9', max_attempts=3.\\n- Define job_fn:\\n```python\\ndef job_fn(payload: str) -> None:\\n    val = int(payload)\\n    if val % 2 == 0:\\n        pass  # success\\n    else:\\n        raise ValueError(f\\\"simulated failure for job {payload}\\\")\\n```\\n- Start 4 workers: `pool = jq.start_workers(4, job_fn, claim_fn=monitored_claim)`.\\n- Poll job statuses until all are terminal (done or failed) with timeout 60 seconds:\\n```python\\nstart = time.time()\\nwhile True:\\n    all_done = True\\n    for i in range(1, 11):\\n        status = jq.get_job_status(i)\\n        if status.get('status') not in ('done', 'failed'):\\n            all_done = False\\n            break\\n    if all_done:\\n        break\\n    if time.time() - start > 60:\\n        print(\\\"Timeout waiting for jobs to finish\\\")\\n        break\\n    time.sleep(0.5)\\n```\\n- Stop and join workers: pool.stop(); pool.join().\\n- Count done and failed from final statuses, print: `print(f\\\"Done: {done}, Failed: {failed}\\\")`.\\n- Assert done + failed == 10, and that no double-claim assertion fired (implicitly verified if we reach here). Print \\\"Test passed.\\\"\\n- Run the test when executed directly.",
+            "expected_output": "Test runs, prints summary with 5 done, 5 failed, and confirms no double-claiming."
+        },
+        {
+            "step_id": 4,
+            "action": "run_command",
+            "command": "python -m py_compile db.py job_queue.py test_queue.py",
+            "expected_output": "All files compile with no syntax errors."
+        },
+        {
+            "step_id": 5,
+            "action": "run_command",
+            "command": "python test_queue.py",
+            "expected_output": "Output contains 'Done: 5, Failed: 5' and 'Test passed.'; no AssertionError about double-claiming."
+        }
+    ],
+    "checkpoints": [
+        {
+            "after_step_id": 5,
+            "review_focus": "Verify atomic claim correctness, no double-claim, backoff math, and proper shutdown. Confirm test output and source code consistency.",
+            "verify_paths": [
+                "db.py",
+                "job_queue.py",
+                "test_queue.py"
+            ],
+            "audit_instructions": "1. Cross-check db.py claim_next_job uses UPDATE with WHERE status='pending' after initial SELECT. 2. Confirm mark_job_failed computes backoff = min(60, 2**new_attempts). 3. Verify job_queue.py worker uses stop_event.wait(1) for idle sleep and checks stop_event before each claim attempt. 4. Test output must show no 'double-claimed' assertion error, and final counts Done:5, Failed:5. 5. Ensure WAL mode is enabled (db.py init_db sets PRAGMA journal_mode=WAL). 6. Verify that no job is left in 'running' state after test completion by inspecting the output or code logic."
+        }
+    ]
+}

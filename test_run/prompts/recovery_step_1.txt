@@ -1,0 +1,34 @@
+We encountered an issue while executing a step in the automated pipeline.
+
+[STRICT GUIDELINES]
+- Provide ONLY the necessary corrections to fix the problem that just occurred.
+- DO NOT generate code or outputs to build anything beyond what was already coded by the executor model. Your only job is to recover the current state.
+- Output your response strictly as a JSON object representing a "correction_step" (same format as a single plan step: action, path, command, spec).
+
+[ERROR DETAILS]
+Command: opencode run --auto --format json <prompt for step 1>
+Timed Out: False
+Exit Code: 1
+Stdout:
+
+Stderr:
+The command line is too long.
+
+
+[PROJECT SOURCE CODE]
+
+
+[GLOBAL CONTEXT]
+{
+  "tech_stack": [
+    "Python 3.11",
+    "sqlite3",
+    "threading",
+    "time",
+    "queue",
+    "dataclasses",
+    "typing"
+  ],
+  "file_structure": "queue.py\n test_queue.py",
+  "conventions": "Use type hints throughout. All database writes are wrapped in explicit transactions (BEGIN IMMEDIATE). The claim operation uses BEGIN IMMEDIATE to serialize writes and prevent race conditions. Exponential backoff cap is 60 seconds. Workers poll with a 0.5-second sleep when idle."
+}

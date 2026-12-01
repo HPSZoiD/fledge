@@ -1,0 +1,73 @@
+Build a local job queue system in Python 3.11, standard library only (threading, sqlite3,
+queue, time, dataclasses, typing — no external packages).
+
+Requirements:
+
+
+Persistence layer (SQLite, jobs.db):
+
+Table jobs: id (int, autoincrement primary key), payload (text), status (text:
+'pending', 'running', 'done', 'failed'), attempts (int, default 0), max_attempts
+(int, default 3), next_retry_at (real, unix timestamp, nullable), created_at (real,
+unix timestamp), last_error (text, nullable).
+All writes must use transactions (commit/rollback correctly) — concurrent workers
+will be writing to this database simultaneously, so no lost updates or race
+conditions on status transitions.
+A job can only move from 'pending' -> 'running' if it is claimed atomically: no two
+workers should ever be able to claim the same pending job at the same time, even
+under concurrent access. This must be enforced at the database/transaction level,
+not just in Python-side locking, since correctness matters even if multiple
+processes touched this database (design for that even though this test only uses
+threads).
+
+
+
+Worker pool (threading):
+
+A configurable number of worker threads (default 4) pull pending jobs whose
+next_retry_at is either null or in the past, claim them atomically, execute a
+user-supplied job function on the payload, and update status accordingly.
+On success: status = 'done'.
+On failure (the job function raises an exception): increment attempts. If attempts
+< max_attempts, set status back to 'pending' and set next_retry_at using exponential
+backoff: next_retry_at = now + (2 ** attempts) seconds, with a maximum cap of 60
+seconds between retries. If attempts >= max_attempts, set status = 'failed' and
+store the exception message in last_error.
+Workers must not busy-loop burning CPU when there's no work — use a short sleep or
+proper blocking/wait mechanism between poll cycles, not a tight while True with no
+delay.
+Graceful shutdown: a stop_event (threading.Event) that, when set, causes all workers
+to finish their current job and exit cleanly without dropping in-progress work.
+
+
+
+Public API (queue.py):
+
+enqueue(payload: str, max_attempts: int = 3) -> int — inserts a new pending job,
+returns its id.
+start_workers(num_workers: int, job_fn: Callable[[str], None]) -> WorkerPool —
+starts the pool, returns a handle that exposes .stop() for graceful shutdown and
+.join() to block until all workers have exited.
+get_job_status(job_id: int) -> dict — returns the current row for that job id.
+
+
+
+Test harness (test_queue.py):
+
+Enqueue 10 jobs where the payload alternates between a value that always succeeds
+and a value that always raises an exception (to force the retry/backoff path).
+Start 4 workers, let them run until all jobs reach a terminal state (done or
+failed), then stop the pool.
+Print a summary: how many jobs ended done, how many ended failed, and assert no job
+was ever claimed by two workers simultaneously (track this via a thread-safe set of
+currently-claimed ids that gets checked on every claim attempt).
+
+
+
+
+
+This requires real correctness on: atomic claim-and-update under concurrent access (the
+classic race condition this kind of system gets wrong), exponential backoff math applied
+correctly with the cap, and proper resource cleanup on shutdown without losing or
+double-processing jobs. Build it as a complete, runnable, production-quality
+implementation — no placeholders, no "left as an exercise" comments.

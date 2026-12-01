@@ -1,0 +1,56 @@
+{
+    "project_name": "task-tracker-cli",
+    "objective": "Build a pure CLI task tracker in Python 3.11 using only standard library, with tasks persisting to tasks.json. Split across storage.py (data model + persistence) and main.py (CLI commands).",
+    "global_context": {
+        "tech_stack": [
+            "Python 3.11",
+            "argparse",
+            "json",
+            "pathlib",
+            "dataclasses",
+            "datetime"
+        ],
+        "file_structure": "task-tracker/\n  storage.py\n  main.py\n  tasks.json (runtime artifact)",
+        "conventions": "Use dataclasses for Task schema. Use pathlib for file I/O. ISO 8601 via datetime.datetime.isoformat(). All mutations read full file, modify in memory, write full file. Error messages to stderr, exit non-zero on errors. No external dependencies."
+    },
+    "steps": [
+        {
+            "step_id": 1,
+            "action": "write_file",
+            "path": "storage.py",
+            "spec": "Create storage.py with the following exact contents:\n\n1. Import: from dataclasses import dataclass, asdict; from datetime import datetime; from pathlib import Path; from typing import List\n\n2. Define @dataclass class Task with these exact fields in this order:\n   - id: int\n   - title: str\n   - tags: List[str]\n   - completed: bool = False\n   - created_at: str = ''\n\n3. Define TASKS_FILE = Path('tasks.json')\n\n4. Define load_tasks() -> List[Task]:\n   - If TASKS_FILE.exists() is False, return []\n   - Open TASKS_FILE, read JSON, expect a list of dicts.\n   - For each dict, instantiate Task(**item) and return list of Task objects.\n   - If JSON is malformed or not a list, return [] (graceful fallback).\n\n5. Define save_tasks(tasks: List[Task]) -> None:\n   - Convert each Task to dict using asdict(task), write as JSON list to TASKS_FILE with indent=2.\n\n6. Define next_id(tasks: List[Task]) -> int:\n   - If tasks is empty, return 1.\n   - Otherwise return max(t.id for t in tasks) + 1.\n\n7. Define create_task(title: str, tags: List[str], tasks: List[Task]) -> Task:\n   - Create Task with id=next_id(tasks), title=title, tags=tags, completed=False, created_at=datetime.now().isoformat()\n   - Return the Task instance.\n\nNo print statements in storage.py. No CLI logic. Only data model and persistence functions.",
+            "expected_output": "storage.py contains Task dataclass, load_tasks, save_tasks, next_id, create_task functions with exact signatures and behavior described."
+        },
+        {
+            "step_id": 2,
+            "action": "write_file",
+            "path": "main.py",
+            "spec": "Create main.py with the following exact contents:\n\n1. Imports: import argparse, sys; from storage import Task, load_tasks, save_tasks, create_task\n\n2. Define format_task(task: Task) -> str:\n   - Return a readable string: \"[{id}] {title} | Tags: {tags} | Completed: {completed} | Created: {created_at}\"\n   - For tags, use ', '.join(task.tags) if task.tags else 'none'\n   - For completed, use 'Yes' if True else 'No'\n\n3. Define cmd_add(args):\n   - tasks = load_tasks()\n   - Parse tags: if args.tags is not None, split on commas. Else [].\n   - task = create_task(title=args.title, tags=tags, tasks=tasks)\n   - tasks.append(task)\n   - save_tasks(tasks)\n   - print(task.id)  # Only output the id\n\n4. Define cmd_list(args):\n   - tasks = load_tasks()\n   - If args.tag:\n       tasks = [t for t in tasks if args.tag in t.tags]\n   - If args.pending:\n       tasks = [t for t in tasks if not t.completed]\n   - For each task in tasks, print(format_task(task))\n   - If no tasks after filtering, print nothing (not even an error).\n\n5. Define cmd_complete(args):\n   - tasks = load_tasks()\n   - Find task with id == args.id\n   - If not found: print(f\"Error: Task with id {args.id} does not exist.\", file=sys.stderr); sys.exit(1)\n   - Set task.completed = True\n   - save_tasks(tasks)\n   - print(f\"Task {args.id} marked as completed.\")\n\n6. Define cmd_delete(args):\n   - tasks = load_tasks()\n   - Find task with id == args.id\n   - If not found: print(f\"Error: Task with id {args.id} does not exist.\", file=sys.stderr); sys.exit(1)\n   - Remove task from list\n   - save_tasks(tasks)\n   - print(f\"Task {args.id} deleted.\")\n\n7. Define main():\n   - parser = argparse.ArgumentParser(description='Task Tracker CLI')\n   - subparsers = parser.add_subparsers(dest='command', required=True)\n\n   - add_parser = subparsers.add_parser('add', help='Add a new task')\n   - add_parser.add_argument('title', type=str, help='Task title')\n   - add_parser.add_argument('--tags', type=str, default=None, help='Comma-separated tags')\n   - add_parser.set_defaults(func=cmd_add)\n\n   - list_parser = subparsers.add_parser('list', help='List tasks')\n   - list_parser.add_argument('--tag', type=str, default=None, help='Filter by tag')\n   - list_parser.add_argument('--pending', action='store_true', help='Show only pending tasks')\n   - list_parser.set_defaults(func=cmd_list)\n\n   - complete_parser = subparsers.add_parser('complete', help='Mark task as completed')\n   - complete_parser.add_argument('--id', type=int, required=True, help='Task ID to complete')\n   - complete_parser.set_defaults(func=cmd_complete)\n\n   - delete_parser = subparsers.add_parser('delete', help='Delete a task')\n   - delete_parser.add_argument('--id', type=int, required=True, help='Task ID to delete')\n   - delete_parser.set_defaults(func=cmd_delete)\n\n   - args = parser.parse_args()\n   - args.func(args)\n\n8. if __name__ == '__main__': main()\n\nNote: The complete and delete subcommands use --id flag, not positional, to avoid ambiguity with title strings.",
+            "expected_output": "main.py contains argparse subcommands for add, list, complete, delete with exact behavior, using storage.py for all data operations."
+        },
+        {
+            "step_id": 3,
+            "action": "run_command",
+            "command": "python -m py_compile storage.py && python -m py_compile main.py",
+            "expected_output": "Both files compile without syntax errors."
+        },
+        {
+            "step_id": 4,
+            "action": "run_command",
+            "command": "rm -f tasks.json && python main.py add \"Buy milk\" --tags shopping,errands && python main.py add \"Read book\" && python main.py list",
+            "expected_output": "First add prints 1, second add prints 2, list shows both tasks with ids 1 and 2, titles correct, first has tags shopping and errands, second has no tags, both not completed."
+        }
+    ],
+    "checkpoints": [
+        {
+            "after_step_id": 4,
+            "review_focus": "Schema+persistence layer is built and consumed by add/list commands. Risk: Task dataclass fields drift, load/save format mismatch, id auto-increment broken, list formatting wrong.",
+            "verify_paths": [
+                "storage.py",
+                "main.py",
+                "tasks.json"
+            ],
+            "audit_instructions": "1. Check storage.py: Task dataclass has exact fields id, title, tags, completed, created_at in that order. load_tasks returns List[Task]. save_tasks writes JSON list. next_id computes max+1. create_task uses next_id and datetime.now().isoformat(). 2. Check main.py: cmd_add calls create_task with tags list, appends to tasks, saves, prints id. cmd_list calls load_tasks and prints formatted tasks. No redefinition of Task schema in main.py. 3. Check tasks.json: Contains list of dicts with keys matching Task fields. First task has id=1, second has id=2. created_at values are ISO 8601 strings."
+        }
+    ]
+}

@@ -1,0 +1,41 @@
+[STEP 2 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "Python 3.10+",
+    "customtkinter==5.2.2",
+    "openai==1.40.0",
+    "pydantic==2.8.2"
+  ],
+  "file_structure": "llm-distiller/\n+-- main.py\n+-- gui.py\n+-- engine.py\n+-- models.py\n+-- requirements.txt",
+  "conventions": "Strict type hinting. Pydantic for data validation. AsyncIO for concurrent network requests. Thread-safe queues for UI communication."
+}
+
+Create file EXACTLY at this path: models.py
+CRITICAL: Write the file to the exact path specified above. Do not wrap it in any new project subdirectories (even if mentioned in global context).
+
+Spec — generate the full file content per this and write it to disk:
+Create `models.py`. Implement exactly:
+
+```python
+from pydantic import BaseModel, Field
+from typing import Optional
+
+class WorkerConfig(BaseModel):
+    name: str
+    base_url: str = "https://api.groq.com/openai/v1"
+    api_key: str
+    model: str
+    max_concurrency: int = 5
+
+class PromptResult(BaseModel):
+    prompt: str
+    response: str
+    model: str
+    worker_id: int
+    latency: float
+    error: Optional[str] = None
+```
+
+Expected outcome: File created with exact Pydantic models.

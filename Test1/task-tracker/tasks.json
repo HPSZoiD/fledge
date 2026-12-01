@@ -1,0 +1,36 @@
+[
+  {
+    "id": 1,
+    "title": "Buy milk",
+    "tags": [
+      "shopping",
+      "errands"
+    ],
+    "completed": false,
+    "created_at": "2026-06-30T17:00:30.759252"
+  },
+  {
+    "id": 2,
+    "title": "Read book",
+    "tags": [],
+    "completed": false,
+    "created_at": "2026-06-30T17:00:30.843456"
+  },
+  {
+    "id": 3,
+    "title": "Buy milk",
+    "tags": [
+      "shopping",
+      "errands"
+    ],
+    "completed": false,
+    "created_at": "2026-06-30T17:13:06.698215"
+  },
+  {
+    "id": 4,
+    "title": "Read book",
+    "tags": [],
+    "completed": false,
+    "created_at": "2026-06-30T17:13:06.789523"
+  }
+]

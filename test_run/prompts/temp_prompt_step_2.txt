@@ -1,0 +1,94 @@
+[STEP 2 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "Python 3.11",
+    "sqlite3",
+    "threading",
+    "time",
+    "queue",
+    "dataclasses",
+    "typing"
+  ],
+  "file_structure": "queue.py\n test_queue.py",
+  "conventions": "Use type hints throughout. All database writes are wrapped in explicit transactions (BEGIN IMMEDIATE). The claim operation uses BEGIN IMMEDIATE to serialize writes and prevent race conditions. Exponential backoff cap is 60 seconds. Workers poll with a 0.5-second sleep when idle."
+}
+
+Create file: test_queue.py
+
+Spec — generate the full file content per this and write it to disk:
+Create a comprehensive test harness file `test_queue.py` that exercises the job queue under concurrency and verifies no double-claiming. The file must:
+
+1. Imports: queue (the module just created), threading, time, sys.
+
+2. Define a job function:
+   ```python
+   def job_fn(payload: str) -> None:
+       if payload == "fail":
+           raise ValueError("intentional failure")
+       # success path: just sleep a tiny bit to simulate work
+       time.sleep(0.01)
+   ```
+
+3. Create a thread-safe set for double-claim detection:
+   ```python
+   claim_set_lock = threading.Lock()
+   claimed_ids = set()
+   ```
+   but queue.WorkerPool expects a set directly (no lock inside the worker). To guarantee thread safety, we will subclass set or wrap it? Since Python's set operations are not thread-safe, we will use a list or a set with a lock, and provide a custom class or a wrapper. The simplest way: create a class `ThreadSafeSet`:
+
+   ```python
+   class ThreadSafeSet:
+       def __init__(self):
+           self._set = set()
+           self._lock = threading.Lock()
+       def add(self, item):
+           with self._lock:
+               self._set.add(item)
+       def __contains__(self, item):
+           with self._lock:
+               return item in self._set
+       def discard(self, item):
+           with self._lock:
+               self._set.discard(item)
+   ```
+   And pass an instance of this to `start_workers` as `claim_set`.
+
+4. Main test procedure:
+   - Delete the existing jobs.db file if present to start fresh (optional, but safe).
+   - Import queue (which will create the table).
+   - Enqueue 10 jobs: payloads alternating between "success" and "fail", starting with "success". Each with max_attempts=3.
+   - Store the returned job IDs in a list.
+   - Create a ThreadSafeSet instance `claimed`.
+   - Start 4 workers with `pool = queue.start_workers(4, job_fn, claim_set=claimed)`.
+   - Wait until all jobs reach a terminal state (done or failed). Implement a polling loop:
+     ```python
+     terminal = {'done', 'failed'}
+     while True:
+         all_done = True
+         for jid in job_ids:
+             status = queue.get_job_status(jid).get('status')
+             if status not in terminal:
+                 all_done = False
+                 break
+         if all_done:
+             break
+         time.sleep(0.2)
+     ```
+   - Stop the pool: `pool.stop()` and `pool.join()`.
+   - Count how many jobs are done and how many failed.
+   - Print summary:
+     ```
+     Done: {done_count}
+     Failed: {failed_count}
+     ```
+   - Assert that done_count == 5 and failed_count == 5 (since 5 successes and 5 failures after max retries). If not, print an error and exit with code 1.
+   - Assert that no double-claim occurred. Since the worker marks a job as failed and raises if a double-claim is detected, we can check if any job status is 'failed' with last_error containing "Double claim". Loop through all job IDs and if any status is 'failed' and last_error == 'Double claim detected', print "Double claim assertion failed!" and exit 1.
+   - If all assertions pass, print "All tests passed." and exit 0.
+
+5. Run the whole test inside `if __name__ == "__main__":`.
+
+Make the file self-contained, no placeholders.
+
+Expected outcome: A test_queue.py that runs, exercises concurrency, verifies exactly 5 done and 5 failed, and exits 0 on success.

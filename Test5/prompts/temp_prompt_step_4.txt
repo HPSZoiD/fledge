@@ -1,0 +1,42 @@
+[STEP 4 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "Python 3.10+",
+    "customtkinter==5.2.2",
+    "openai==1.40.0",
+    "pydantic==2.8.2"
+  ],
+  "file_structure": "llm-distiller/\n+-- main.py\n+-- gui.py\n+-- engine.py\n+-- models.py\n+-- requirements.txt",
+  "conventions": "Strict type hinting. Pydantic for data validation. AsyncIO for concurrent network requests. Thread-safe queues for UI communication."
+}
+
+Create file EXACTLY at this path: gui.py
+CRITICAL: Write the file to the exact path specified above. Do not wrap it in any new project subdirectories (even if mentioned in global context).
+
+Spec — generate the full file content per this and write it to disk:
+Create `gui.py`. This file defines the CustomTkinter GUI. It must contain a class `App(ctk.CTk)`.
+It must implement the following exact structure and logic:
+1. `__init__`: Initialize window (1200x800), setup variables (`self.workers = []`, `self.ui_queue = queue.Queue()`, `self.engine = None`, `self.is_running = False`). Call `setup_ui()` and start `poll_queue()`.
+2. `setup_ui`: Split into a left `sidebar` (width 300) and right `main_area` (expands).
+3. `setup_sidebar`:
+   - Title 'Workers'.
+   - `worker_list_frame` (CTkScrollableFrame) to display added workers.
+   - 'Add Worker' button triggering `add_worker()`.
+   - 'Execution Mode' dropdown (`mode_var`, values: 'broadcast', 'distribute'). Default 'distribute'.
+   - 'System Prompt' CTkTextbox.
+4. `setup_main_area`: Create a `CTkTabview` with 3 tabs: 'Prompts', 'Execution', 'Results'.
+   - 'Prompts' tab: Large CTkTextbox for user input. A button 'Load from File' that opens a filedialog and inserts text. A label showing prompt count.
+   - 'Execution' tab: 'Start' and 'Stop' buttons. A `CTkProgressBar`. A `CTkTextbox` for live logs (state='disabled', toggled to 'normal' to insert).
+   - 'Results' tab: Use `ttk.Treeview` with columns ('prompt', 'response', 'model', 'worker', 'latency'). Apply a dark theme to the Treeview to match CustomTkinter (bg: #2a2d2e, fg: white, selected: #1f538d). Add 'Export JSONL' and 'Export CSV' buttons.
+5. `add_worker`: Opens a `CTkToplevel` dialog with entries for Name, Base URL, API Key, Model, Concurrency. On save, validates via `WorkerConfig` Pydantic model, appends to `self.workers`, refreshes UI list, and closes dialog.
+6. `refresh_workers`: Clears `worker_list_frame` and rebuilds it with a frame for each worker showing name/model and a delete 'X' button.
+7. `start_execution`: Extracts prompts from textbox (split by newline, ignore empty). Validates prompts and workers exist. Instantiates `DistillationEngine`. Starts `threading.Thread(target=self.run_async_loop, daemon=True)`. Disables start button, enables stop button.
+8. `run_async_loop`: Calls `asyncio.run(self.engine.execute())`.
+9. `stop_execution`: Calls `self.engine.stop()`. Re-enables start button, disables stop.
+10. `poll_queue`: Uses `self.after(100, self.poll_queue)` to continuously check `self.ui_queue`. If 'log', appends to log textbox. If 'progress', updates progress bar. If 'done', stops running state, populates Treeview with results.
+11. `populate_results`: Clears Treeview, iterates `self.engine.results`, and inserts rows (truncating long strings for display).
+12. `export(fmt)`: Asks for save file path. If 'jsonl', writes `r.model_dump_json()` per line. If 'csv', uses `csv.writer` with headers.
+
+Expected outcome: File created with complete GUI implementation matching the specified layout and behavior.

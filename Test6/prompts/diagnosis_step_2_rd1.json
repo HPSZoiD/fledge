@@ -1,0 +1,132 @@
+{
+  "type": "verification_failure",
+  "failing_witnesses": [
+    {
+      "witness_id": "W-L3-1",
+      "layer": "L3",
+      "requirement": "REQ-1",
+      "outcome": "FAIL",
+      "predicate_evaluation": {
+        "exit_code": {
+          "expected": 0,
+          "actual": 1,
+          "satisfied": false
+        },
+        "junit_failures": {
+          "expected": 0,
+          "actual": null,
+          "satisfied": false
+        },
+        "junit_errors": {
+          "expected": 0,
+          "actual": null,
+          "satisfied": false
+        }
+      },
+      "evidence": {
+        "exit_code": 1,
+        "stdout": "",
+        "reports/models.xml": "[ARTIFACT NOT FOUND]"
+      }
+    }
+  ],
+  "traceability_gaps": [],
+  "coverage_report": {
+    "global": {
+      "lines": 0,
+      "branches": 0,
+      "floor_met": false
+    }
+  },
+  "step_history": [
+    {
+      "step_id": 1,
+      "action": "run_command",
+      "path": ".",
+      "command": null,
+      "spec": "Create a virtual environment and install all dependencies listed in global_context.tech_stack. Create requirements.txt first with the pinned versions:\n\nhttpx==0.27.0\nanyio==4.3.0\nPySide6==6.6.3\nqasync==0.27.1\npytest==8.1.1\npytest-asyncio==0.23.6\npytest-qt==4.4.0\nrespx==0.21.1\npytest-cov==5.0.0\n\nThen run: python -m venv .venv && .venv/Scripts/python.exe -m pip install --upgrade pip && .venv/Scripts/python.exe -m pip install -r requirements.txt (use .venv/bin/python on linux/mac). Create reports/ directory. Create tests/__init__.py as an empty file.",
+      "command_result": {
+        "command": "Create a virtual environment and install all dependencies listed in global_context.tech_stack. Create requirements.txt first with the pinned versions:\n\nhttpx==0.27.0\nanyio==4.3.0\nPySide6==6.6.3\nqasync==0.27.1\npytest==8.1.1\npytest-asyncio==0.23.6\npytest-qt==4.4.0\nrespx==0.21.1\npytest-cov==5.0.0\n\nThen run: python -m venv .venv && .venv/Scripts/python.exe -m pip install --upgrade pip && .venv/Scripts/python.exe -m pip install -r requirements.txt (use .venv/bin/python on linux/mac). Create reports/ directory. Create tests/__init__.py as an empty file.",
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "'Create' is not recognized as an internal or external command,\noperable program or batch file.\n",
+        "timed_out": false
+      }
+    },
+    {
+      "step_id": "1.1",
+      "action": "run_command",
+      "path": ".",
+      "command": null,
+      "spec": "python -c \"import pathlib, subprocess, sys; pathlib.Path('reports').mkdir(exist_ok=True); pathlib.Path('tests').mkdir(exist_ok=True); pathlib.Path('tests/__init__.py').touch(); pathlib.Path('requirements.txt').write_text('httpx==0.27.0'+chr(10)+'anyio==4.3.0'+chr(10)+'PySide6==6.6.3'+chr(10)+'qasync==0.27.1'+chr(10)+'pytest==8.1.1'+chr(10)+'pytest-asyncio==0.23.6'+chr(10)+'pytest-qt==4.4.0'+chr(10)+'respx==0.21.1'+chr(10)+'pytest-cov==5.0.0'+chr(10)); subprocess.run([sys.executable, '-m', 'venv', '.venv'], check=True); venv_python = str(pathlib.Path('.venv') / ('Scripts' if sys.platform == 'win32' else 'bin') / 'python'); subprocess.run([venv_python, '-m', 'pip', 'install', '--upgrade', 'pip'], check=True); subprocess.run([venv_python, '-m', 'pip', 'install', '-r', 'requirements.txt'], check=True)\"",
+      "command_result": {
+        "command": "python -c \"import pathlib, subprocess, sys; pathlib.Path('reports').mkdir(exist_ok=True); pathlib.Path('tests').mkdir(exist_ok=True); pathlib.Path('tests/__init__.py').touch(); pathlib.Path('requirements.txt').write_text('httpx==0.27.0'+chr(10)+'anyio==4.3.0'+chr(10)+'PySide6==6.6.3'+chr(10)+'qasync==0.27.1'+chr(10)+'pytest==8.1.1'+chr(10)+'pytest-asyncio==0.23.6'+chr(10)+'pytest-qt==4.4.0'+chr(10)+'respx==0.21.1'+chr(10)+'pytest-cov==5.0.0'+chr(10)); subprocess.run([sys.executable, '-m', 'venv', '.venv'], check=True); venv_python = str(pathlib.Path('.venv') / ('Scripts' if sys.platform == 'win32' else 'bin') / 'python'); subprocess.run([venv_python, '-m', 'pip', 'install', '--upgrade', 'pip'], check=True); subprocess.run([venv_python, '-m', 'pip', 'install', '-r', 'requirements.txt'], check=True)\"",
+        "exit_code": 1,
+        "stdout": "Requirement already satisfied: pip in .\\.venv\\Lib\\site-packages (26.1.2)\nCollecting httpx==0.27.0 (from -r requirements.txt (line 1))\n  Downloading httpx-0.27.0-py3-none-any.whl.metadata (7.2 kB)\nCollecting anyio==4.3.0 (from -r requirements.txt (line 2))\n  Downloading anyio-4.3.0-py3-none-any.whl.metadata (4.6 kB)\n",
+        "stderr": "ERROR: Ignored the following versions that require a different python version: 6.3.0 Requires-Python >=3.6,<3.11; 6.3.1 Requires-Python >=3.6,<3.11; 6.3.2 Requires-Python >=3.6,<3.11; 6.4.0.1 Requires-Python >=3.7,<3.12; 6.4.1 Requires-Python >=3.7,<3.12; 6.4.2 Requires-Python >=3.7,<3.12; 6.4.3 Requires-Python >=3.7,<3.12; 6.5.0 Requires-Python >=3.7,<3.12; 6.5.1 Requires-Python >=3.7,<3.12; 6.5.1.1 Requires-Python >=3.7,<3.12; 6.5.2 Requires-Python >=3.7,<3.12; 6.5.3 Requires-Python >=3.7,<3.12; 6.6.0 Requires-Python >=3.8,<3.13; 6.6.1 Requires-Python >=3.8,<3.13; 6.6.2 Requires-Python >=3.8,<3.13; 6.6.3 Requires-Python >=3.8,<3.13; 6.6.3.1 Requires-Python >=3.8,<3.13; 6.7.0 Requires-Python >=3.9,<3.13; 6.7.1 Requires-Python >=3.9,<3.13; 6.7.2 Requires-Python >=3.9,<3.13; 6.7.3 Requires-Python >=3.9,<3.13; 6.8.0 Requires-Python >=3.9,<3.13; 6.8.0.1 Requires-Python >=3.9,<3.13\nERROR: Could not find a version that satisfies the requirement PySide6==6.6.3 (from versions: 6.8.0.2, 6.8.1, 6.8.1.1, 6.8.2, 6.8.2.1, 6.8.3, 6.9.0, 6.9.1, 6.9.2, 6.9.3, 6.10.0, 6.10.1, 6.10.2, 6.10.3, 6.11.0, 6.11.1)\nERROR: No matching distribution found for PySide6==6.6.3\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import pathlib, subprocess, sys; pathlib.Path('reports').mkdir(exist_ok=True); pathlib.Path('tests').mkdir(exist_ok=True); pathlib.Path('tests/__init__.py').touch(); pathlib.Path('requirements.txt').write_text('httpx==0.27.0'+chr(10)+'anyio==4.3.0'+chr(10)+'PySide6==6.6.3'+chr(10)+'qasync==0.27.1'+chr(10)+'pytest==8.1.1'+chr(10)+'pytest-asyncio==0.23.6'+chr(10)+'pytest-qt==4.4.0'+chr(10)+'respx==0.21.1'+chr(10)+'pytest-cov==5.0.0'+chr(10)); subprocess.run([sys.executable, '-m', 'venv', '.venv'], check=True); venv_python = str(pathlib.Path('.venv') / ('Scripts' if sys.platform == 'win32' else 'bin') / 'python'); subprocess.run([venv_python, '-m', 'pip', 'install', '--upgrade', 'pip'], check=True); subprocess.run([venv_python, '-m', 'pip', 'install', '-r', 'requirements.txt'], check=True)\n                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\hpsga\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\subprocess.py\", line 577, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['.venv\\\\Scripts\\\\python', '-m', 'pip', 'install', '-r', 'requirements.txt']' returned non-zero exit status 1.\n",
+        "timed_out": false
+      }
+    },
+    {
+      "step_id": "1.2",
+      "action": "run_command",
+      "path": ".",
+      "command": null,
+      "spec": "python -m venv .venv && .venv\\Scripts\\python.exe -m pip install --upgrade pip && .venv\\Scripts\\python.exe -m pip install --prefer-binary httpx==0.27.0 anyio==4.3.0 PySide6==6.6.3 qasync==0.27.1 pytest==8.1.1 pytest-asyncio==0.23.6 pytest-qt==4.4.0 respx==0.21.1 pytest-cov==5.0.0 && mkdir reports 2>NUL & mkdir tests 2>NUL & type nul > tests\\__init__.py",
+      "command_result": {
+        "command": "python -m venv .venv && .venv\\Scripts\\python.exe -m pip install --upgrade pip && .venv\\Scripts\\python.exe -m pip install --prefer-binary httpx==0.27.0 anyio==4.3.0 PySide6==6.6.3 qasync==0.27.1 pytest==8.1.1 pytest-asyncio==0.23.6 pytest-qt==4.4.0 respx==0.21.1 pytest-cov==5.0.0 && mkdir reports 2>NUL & mkdir tests 2>NUL & type nul > tests\\__init__.py",
+        "exit_code": 0,
+        "stdout": "Requirement already satisfied: pip in .\\.venv\\Lib\\site-packages (26.1.2)\nCollecting httpx==0.27.0\n  Using cached httpx-0.27.0-py3-none-any.whl.metadata (7.2 kB)\nCollecting anyio==4.3.0\n  Using cached anyio-4.3.0-py3-none-any.whl.metadata (4.6 kB)\n",
+        "stderr": "ERROR: Ignored the following versions that require a different python version: 6.3.0 Requires-Python >=3.6,<3.11; 6.3.1 Requires-Python >=3.6,<3.11; 6.3.2 Requires-Python >=3.6,<3.11; 6.4.0.1 Requires-Python >=3.7,<3.12; 6.4.1 Requires-Python >=3.7,<3.12; 6.4.2 Requires-Python >=3.7,<3.12; 6.4.3 Requires-Python >=3.7,<3.12; 6.5.0 Requires-Python >=3.7,<3.12; 6.5.1 Requires-Python >=3.7,<3.12; 6.5.1.1 Requires-Python >=3.7,<3.12; 6.5.2 Requires-Python >=3.7,<3.12; 6.5.3 Requires-Python >=3.7,<3.12; 6.6.0 Requires-Python >=3.8,<3.13; 6.6.1 Requires-Python >=3.8,<3.13; 6.6.2 Requires-Python >=3.8,<3.13; 6.6.3 Requires-Python >=3.8,<3.13; 6.6.3.1 Requires-Python >=3.8,<3.13; 6.7.0 Requires-Python >=3.9,<3.13; 6.7.1 Requires-Python >=3.9,<3.13; 6.7.2 Requires-Python >=3.9,<3.13; 6.7.3 Requires-Python >=3.9,<3.13; 6.8.0 Requires-Python >=3.9,<3.13; 6.8.0.1 Requires-Python >=3.9,<3.13\nERROR: Could not find a version that satisfies the requirement PySide6==6.6.3 (from versions: 6.8.0.2, 6.8.1, 6.8.1.1, 6.8.2, 6.8.2.1, 6.8.3, 6.9.0, 6.9.1, 6.9.2, 6.9.3, 6.10.0, 6.10.1, 6.10.2, 6.10.3, 6.11.0, 6.11.1)\nERROR: No matching distribution found for PySide6==6.6.3\n",
+        "timed_out": false
+      }
+    },
+    {
+      "step_id": 2,
+      "action": "write_file",
+      "path": "models.py",
+      "command": null,
+      "spec": "Create a Python module models.py containing only dataclasses and enums (no I/O, no Qt). Exact contents:\n\nfrom __future__ import annotations\nfrom dataclasses import dataclass, field, asdict\nfrom enum import Enum\nfrom typing import Optional\nfrom datetime import datetime, timezone\n\n\nclass RunStatus(str, Enum):\n    PENDING = \"pending\"\n    RUNNING = \"running\"\n    OK = \"ok\"\n    ERROR = \"error\"\n    STOPPED = \"stopped\"\n\n\nclass SessionState(str, Enum):\n    IDLE = \"idle\"\n    RUNNING = \"running\"\n    STOPPED = \"stopped\"\n    COMPLETED = \"completed\"\n\n\n@dataclass\nclass APIConfig:\n    api_id: str\n    base_url: str\n    api_key: str\n    model: str\n    max_tokens: int = 1024\n    temperature: float = 0.0\n    timeout: float = 60.0\n\n    @property\n    def normalized_model(self) -> str:\n        return self.model.strip().lower()\n\n    def to_dict(self) -> dict:\n        return asdict(self)\n\n\n@dataclass\nclass PromptItem:\n    index: int\n    text: str\n\n\n@dataclass\nclass DistillationConfig:\n    session_id: str\n    prompts: list[PromptItem] = field(default_factory=list)\n    apis: list[APIConfig] = field(default_factory=list)\n    max_concurrency: int = 4\n    max_retries: int = 4\n    backoff_base: float = 0.5\n    backoff_cap: float = 30.0\n\n\n@dataclass\nclass PromptRecord:\n    record_id: Optional[int]\n    session_id: str\n    api_id: str\n    model: str\n    prompt_index: int\n    prompt_text: str\n    response_text: str\n    prompt_tokens: int\n    completion_tokens: int\n    finish_reason: str\n    latency_ms: int\n    status: str\n    error: Optional[str]\n    created_at: str\n\n\n@dataclass\nclass SessionRecord:\n    session_id: str\n    name: str\n    state: str\n    config_json: str\n    created_at: str\n    updated_at: str\n\n\ndef utc_now_iso() -> str:\n    return datetime.now(timezone.utc).isoformat()\n\n\nThe file must end with a trailing newline.",
+      "opencode_result": {
+        "command": "type \"D:\\Fledge\\Test6\\prompts\\temp_prompt_step_2.txt\" | \"C:\\Users\\hpsga\\AppData\\Roaming\\npm\\opencode.CMD\" run --auto --format json",
+        "exit_code": 0,
+        "stdout": "{\"type\":\"step_start\",\"timestamp\":1782931971815,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"id\":\"prt_f1f06dedf001sylqnbL6cT2jTQ\",\"messageID\":\"msg_f1f06b8f2001I1IMl3fKdvYPdt\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1782931984093,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"id\":\"prt_f1f06e47a001BQKhv78LLZdhPp\",\"messageID\":\"msg_f1f06b8f2001I1IMl3fKdvYPdt\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"type\":\"text\",\"text\":\"\\n\\n\",\"time\":{\"start\":1782931973242,\"end\":1782931984083}}}\n{\"type\":\"tool_use\",\"timestamp\":1782931984137,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"type\":\"tool\",\"tool\":\"write\",\"callID\":\"995474552\",\"state\":{\"status\":\"completed\",\"input\":{\"content\":\"from __future__ import annotations\\nfrom dataclasses import dataclass, field, asdict\\nfrom enum import Enum\\nfrom typing import Optional\\nfrom datetime import datetime, timezone\\n\\n\\nclass RunStatus(str, Enum):\\n    PENDING = \\\"pending\\\"\\n    RUNNING = \\\"running\\\"\\n    OK = \\\"ok\\\"\\n    ERROR = \\\"error\\\"\\n    STOPPED = \\\"stopped\\\"\\n\\n\\nclass SessionState(str, Enum):\\n    IDLE = \\\"idle\\\"\\n    RUNNING = \\\"running\\\"\\n    STOPPED = \\\"stopped\\\"\\n    COMPLETED = \\\"completed\\\"\\n\\n\\n@dataclass\\nclass APIConfig:\\n    api_id: str\\n    base_url: str\\n    api_key: str\\n    model: str\\n    max_tokens: int = 1024\\n    temperature: float = 0.0\\n    timeout: float = 60.0\\n\\n    @property\\n    def normalized_model(self) -> str:\\n        return self.model.strip().lower()\\n\\n    def to_dict(self) -> dict:\\n        return asdict(self)\\n\\n\\n@dataclass\\nclass PromptItem:\\n    index: int\\n    text: str\\n\\n\\n@dataclass\\nclass DistillationConfig:\\n    session_id: str\\n    prompts: list[PromptItem] = field(default_factory=list)\\n    apis: list[APIConfig] = field(default_factory=list)\\n    max_concurrency: int = 4\\n    max_retries: int = 4\\n    backoff_base: float = 0.5\\n    backoff_cap: float = 30.0\\n\\n\\n@dataclass\\nclass PromptRecord:\\n    record_id: Optional[int]\\n    session_id: str\\n    api_id: str\\n    model: str\\n    prompt_index: int\\n    prompt_text: str\\n    response_text: str\\n    prompt_tokens: int\\n    completion_tokens: int\\n    finish_reason: str\\n    latency_ms: int\\n    status: str\\n    error: Optional[str]\\n    created_at: str\\n\\n\\n@dataclass\\nclass SessionRecord:\\n    session_id: str\\n    name: str\\n    state: str\\n    config_json: str\\n    created_at: str\\n    updated_at: str\\n\\n\\ndef utc_now_iso() -> str:\\n    return datetime.now(timezone.utc).isoformat()\\n\",\"filePath\":\"D:\\\\Fledge\\\\Test6\\\\prompt_distiller\\\\models.py\"},\"output\":\"Wrote file successfully.\",\"metadata\":{\"diagnostics\":{},\"filepath\":\"D:\\\\Fledge\\\\Test6\\\\prompt_distiller\\\\models.py\",\"exists\":false,\"truncated\":false},\"title\":\"Fledge\\\\Test6\\\\prompt_distiller\\\\models.py\",\"time\":{\"start\":1782931984077,\"end\":1782931984113}},\"id\":\"prt_f1f06e544001frjgKvaZD4lP95\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"messageID\":\"msg_f1f06b8f2001I1IMl3fKdvYPdt\"}}\n{\"type\":\"step_finish\",\"timestamp\":1782931984138,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"id\":\"prt_f1f070ef6001kXJNVAnhHd6fiv\",\"reason\":\"tool-calls\",\"messageID\":\"msg_f1f06b8f2001I1IMl3fKdvYPdt\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"type\":\"step-finish\",\"tokens\":{\"total\":8946,\"input\":8334,\"output\":542,\"reasoning\":70,\"cache\":{\"write\":0,\"read\":0}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1782931984440,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"id\":\"prt_f1f071032001E2p9NUDFKy6Dnp\",\"messageID\":\"msg_f1f070f02001UKidJd3JgJowd5\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1782931986798,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"id\":\"prt_f1f07170e001i27EwNw4WmpcER\",\"messageID\":\"msg_f1f070f02001UKidJd3JgJowd5\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"type\":\"text\",\"text\":\"\\n\\nDone. `models.py` written to `prompt_distiller/models.py` with all enums, dataclasses, and the `utc_now_iso()` helper as specified.\",\"time\":{\"start\":1782931986190,\"end\":1782931986781}}}\n{\"type\":\"step_finish\",\"timestamp\":1782931986798,\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"part\":{\"id\":\"prt_f1f071960001933Ln7yO7ZjpWM\",\"reason\":\"stop\",\"messageID\":\"msg_f1f070f02001UKidJd3JgJowd5\",\"sessionID\":\"ses_0e0f947dcffesQH8dk0KsAVza5\",\"type\":\"step-finish\",\"tokens\":{\"total\":9074,\"input\":8966,\"output\":36,\"reasoning\":72,\"cache\":{\"write\":0,\"read\":0}},\"cost\":0}}\n",
+        "stderr": "",
+        "timed_out": false
+      },
+      "executor_status": "done"
+    },
+    {
+      "step_id": "1.3",
+      "action": "run_command",
+      "path": ".",
+      "command": null,
+      "spec": "python -m venv .venv && .venv\\Scripts\\python.exe -m pip install --upgrade pip && .venv\\Scripts\\python.exe -m pip install httpx==0.27.0 anyio==4.3.0 PySide6==6.8.0.2 qasync==0.27.1 pytest==8.1.1 pytest-asyncio==0.23.6 pytest-qt==4.4.0 respx==0.21.1 pytest-cov==5.0.0 && if not exist reports mkdir reports && if not exist tests mkdir tests && if not exist tests\\__init__.py type nul > tests\\__init__.py && .venv\\Scripts\\python.exe -m pytest tests/test_models.py --junitxml=reports/models.xml -q",
+      "command_result": {
+        "command": "python -m venv .venv && .venv\\Scripts\\python.exe -m pip install --upgrade pip && .venv\\Scripts\\python.exe -m pip install httpx==0.27.0 anyio==4.3.0 PySide6==6.8.0.2 qasync==0.27.1 pytest==8.1.1 pytest-asyncio==0.23.6 pytest-qt==4.4.0 respx==0.21.1 pytest-cov==5.0.0 && if not exist reports mkdir reports && if not exist tests mkdir tests && if not exist tests\\__init__.py type nul > tests\\__init__.py && .venv\\Scripts\\python.exe -m pytest tests/test_models.py --junitxml=reports/models.xml -q",
+        "exit_code": 0,
+        "stdout": "Requirement already satisfied: pip in .\\.venv\\Lib\\site-packages (26.1.2)\nCollecting httpx==0.27.0\n  Using cached httpx-0.27.0-py3-none-any.whl.metadata (7.2 kB)\nCollecting anyio==4.3.0\n  Using cached anyio-4.3.0-py3-none-any.whl.metadata (4.6 kB)\nCollecting PySide6==6.8.0.2\n  Downloading PySide6-6.8.0.2-cp39-abi3-win_amd64.whl.metadata (5.5 kB)\nCollecting qasync==0.27.1\n  Downloading qasync-0.27.1-py3-none-any.whl.metadata (4.2 kB)\nCollecting pytest==8.1.1\n  Downloading pytest-8.1.1-py3-none-any.whl.metadata (7.6 kB)\nCollecting pytest-asyncio==0.23.6\n  Downloading pytest_asyncio-0.23.6-py3-none-any.whl.metadata (3.9 kB)\nCollecting pytest-qt==4.4.0\n  Downloading pytest_qt-4.4.0-py3-none-any.whl.metadata (7.7 kB)\nCollecting respx==0.21.1\n  Downloading respx-0.21.1-py2.py3-none-any.whl.metadata (4.1 kB)\nCollecting pytest-cov==5.0.0\n  Downloading pytest_cov-5.0.0-py3-none-any.whl.metadata (27 kB)\nCollecting certifi (from httpx==0.27.0)\n  Downloading certifi-2026.6.17-py3-none-any.whl.metadata (2.5 kB)\nCollecting httpcore==1.* (from httpx==0.27.0)\n  Downloading httpcore-1.0.9-py3-none-any.whl.metadata (21 kB)\nCollecting idna (from httpx==0.27.0)\n  Downloading idna-3.18-py3-none-any.whl.metadata (6.1 kB)\nCollecting sniffio (from httpx==0.27.0)\n  Downloading sniffio-1.3.1-py3-none-any.whl.metadata (3.9 kB)\nCollecting shiboken6==6.8.0.2 (from PySide6==6.8.0.2)\n  Downloading shiboken6-6.8.0.2-cp39-abi3-win_amd64.whl.metadata (2.6 kB)\nCollecting PySide6-Essentials==6.8.0.2 (from PySide6==6.8.0.2)\n  Downloading PySide6_Essentials-6.8.0.2-cp39-abi3-win_amd64.whl.metadata (3.8 kB)\nCollecting PySide6-Addons==6.8.0.2 (from PySide6==6.8.0.2)\n  Downloading PySide6_Addons-6.8.0.2-cp39-abi3-win_amd64.whl.metadata (4.2 kB)\nCollecting iniconfig (from pytest==8.1.1)\n  Using cached iniconfig-2.3.0-py3-none-any.whl.metadata (2.5 kB)\nCollecting packaging (from pytest==8.1.1)\n  Downloading packaging-26.2-py3-none-any.whl.metadata (3.5 kB)\nCollecting pluggy<2.0,>=1.4 (from pytest==8.1.1)\n  Using cached pluggy-1.6.0-py3-none-any.whl.metadata (4.8 kB)\nCollecting colorama (from pytest==8.1.1)\n  Downloading colorama-0.4.6-py2.py3-none-any.whl.metadata (17 kB)\nCollecting coverage>=5.2.1 (from coverage[toml]>=5.2.1->pytest-cov==5.0.0)\n  Downloading coverage-7.14.3-cp313-cp313-win_amd64.whl.metadata (8.8 kB)\nCollecting h11>=0.16 (from httpcore==1.*->httpx==0.27.0)\n  Downloading h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)\nDownloading httpx-0.27.0-py3-none-any.whl (75 kB)\nDownloading anyio-4.3.0-py3-none-any.whl (85 kB)\nDownloading PySide6-6.8.0.2-cp39-abi3-win_amd64.whl (560 kB)\n   ---------------------------------------- 560.1/560.1 kB 4.9 MB/s  0:00:00\nDownloading qasync-0.27.1-py3-none-any.whl (14 kB)\nDownloading pytest-8.1.1-py3-none-any.whl (337 kB)\nDownloading pytest_asyncio-0.23.6-py3-none-any.whl (17 kB)\nDownloading pytest_qt-4.4.0-py3-none-any.whl (36 kB)\nDownloading respx-0.21.1-py2.py3-none-any.whl (25 kB)\nDownloading pytest_cov-5.0.0-py3-none-any.whl (21 kB)\nDownloading PySide6_Addons-6.8.0.2-cp39-abi3-win_amd64.whl (127.8 MB)\n   ---------------------------------------- 127.8/127.8 MB 4.2 MB/s  0:00:32\nDownloading PySide6_Essentials-6.8.0.2-cp39-abi3-win_amd64.whl (72.5 MB)\n   ---------------------------------------- 72.5/72.5 MB 7.8 MB/s  0:00:09\nDownloading shiboken6-6.8.0.2-cp39-abi3-win_amd64.whl (1.1 MB)\n   ---------------------------------------- 1.1/1.1 MB 10.8 MB/s  0:00:00\nDownloading httpcore-1.0.9-py3-none-any.whl (78 kB)\nUsing cached pluggy-1.6.0-py3-none-any.whl (20 kB)\nDownloading coverage-7.14.3-cp313-cp313-win_amd64.whl (223 kB)\nDownloading h11-0.16.0-py3-none-any.whl (37 kB)\nDownloading idna-3.18-py3-none-any.whl (65 kB)\nDownloading sniffio-1.3.1-py3-none-any.whl (10 kB)\nDownloading certifi-2026.6.17-py3-none-any.whl (133 kB)\nDownloading colorama-0.4.6-py2.py3-none-any.whl (25 kB)\nUsing cached iniconfig-2.3.0-py3-none-any.whl (7.5 kB)\nDownloading packaging-26.2-py3-none-any.whl (100 kB)\nInstalling collected packages: sniffio, shiboken6, qasync, pluggy, packaging, iniconfig, idna, h11, coverage, colorama, certifi, pytest, PySide6-Essentials, httpcore, anyio, pytest-qt, pytest-cov, pytest-asyncio, PySide6-Addons, httpx, respx, PySide6\n\nSuccessfully installed PySide6-6.8.0.2 PySide6-Addons-6.8.0.2 PySide6-Essentials-6.8.0.2 anyio-4.3.0 certifi-2026.6.17 colorama-0.4.6 coverage-7.14.3 h11-0.16.0 httpcore-1.0.9 httpx-0.27.0 idna-3.18 iniconfig-2.3.0 packaging-26.2 pluggy-1.6.0 pytest-8.1.1 pytest-asyncio-0.23.6 pytest-cov-5.0.0 pytest-qt-4.4.0 qasync-0.27.1 respx-0.21.1 shiboken6-6.8.0.2 sniffio-1.3.1\n",
+        "stderr": "",
+        "timed_out": false
+      }
+    }
+  ],
+  "global_context": {
+    "tech_stack": [
+      "python==3.11",
+      "PySide6==6.6.3",
+      "qasync==0.27.1",
+      "httpx==0.27.0",
+      "anyio==4.3.0",
+      "sqlite3 (stdlib)",
+      "pytest==8.1.1",
+      "pytest-asyncio==0.23.6",
+      "pytest-qt==4.4.0",
+      "respx==0.21.1",
+      "pytest-cov==5.0.0"
+    ],
+    "file_structure": "prompt_distiller/\n  models.py\n  storage.py\n  api_client.py\n  scheduler.py\n  main.py\n  requirements.txt\n  tests/\n    __init__.py\n    conftest.py\n    test_models.py\n    test_storage.py\n    test_api_client.py\n    test_scheduler.py\n    test_gui_smoke.py\n  reports/",
+    "conventions": "snake_case for modules/functions/variables, PascalCase for classes. All async functions prefixed with 'a' only when needed for clarity (e.g. afetch). SQLite accessed through a single Storage class instance guarded by a threading.Lock for writes; reads use separate read-only connections. All datetimes are UTC ISO-8601 strings. Errors are caught at the scheduler boundary and recorded as status='error' rows; the GUI never crashes on API failure. All non-trivial concurrency and SQL logic is written as literal code, not prose."
+  },
+  "lm_role": "You may ONLY propose a single correction_step that targets the failing predicates. Do NOT assert the project is correct. Do NOT claim work is done. Your output is a correction_step JSON object; the verifier will re-run deterministically and decide."
+}

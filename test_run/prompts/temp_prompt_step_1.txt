@@ -1,0 +1,188 @@
+[STEP 1 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "Python 3.11",
+    "sqlite3",
+    "threading",
+    "time",
+    "queue",
+    "dataclasses",
+    "typing"
+  ],
+  "file_structure": "queue.py\n test_queue.py",
+  "conventions": "Use type hints throughout. All database writes are wrapped in explicit transactions (BEGIN IMMEDIATE). The claim operation uses BEGIN IMMEDIATE to serialize writes and prevent race conditions. Exponential backoff cap is 60 seconds. Workers poll with a 0.5-second sleep when idle."
+}
+
+Create file: queue.py
+
+Spec — generate the full file content per this and write it to disk:
+Create a complete, runnable Python file named `queue.py` that implements the job queue system. The file must contain:
+
+1. Imports: sqlite3, threading, time, typing (Callable, Optional, Dict, Any, Set). No external packages.
+
+2. Database setup:
+   - A constant `DB_PATH = 'jobs.db'`.
+   - A function `_init_db() -> None` that creates the `jobs` table if it does not exist, with the exact schema:
+     - id INTEGER PRIMARY KEY AUTOINCREMENT
+     - payload TEXT NOT NULL
+     - status TEXT NOT NULL DEFAULT 'pending'
+     - attempts INTEGER NOT NULL DEFAULT 0
+     - max_attempts INTEGER NOT NULL DEFAULT 3
+     - next_retry_at REAL
+     - created_at REAL NOT NULL
+     - last_error TEXT
+   - Call `_init_db()` at module load time (using a module-level guard) so the table exists before any other function uses it.
+
+3. Atomic claim function: `_claim_job(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]`
+   Must work as follows (exact logic, no deviation):
+
+   ```python
+   def _claim_job(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+       try:
+           conn.execute("BEGIN IMMEDIATE")
+           now = time.time()
+           cur = conn.execute(
+               "SELECT id, payload, attempts, max_attempts FROM jobs "
+               "WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?) "
+               "ORDER BY id LIMIT 1",
+               (now,)
+           )
+           row = cur.fetchone()
+           if row is None:
+               conn.rollback()
+               return None
+           job_id = row[0]
+           conn.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (job_id,))
+           conn.commit()
+           return {"id": row[0], "payload": row[1], "attempts": row[2], "max_attempts": row[3]}
+       except Exception:
+           conn.rollback()
+           raise
+   ```
+   The function must return a dictionary with keys id, payload, attempts, max_attempts (no extra columns), or None if no pending job is available. The IMPORTANT detail: attempts is not incremented here; that only happens on job failure.
+
+4. Public API functions:
+
+   a. `enqueue(payload: str, max_attempts: int = 3) -> int`
+      - Opens a connection to DB_PATH (isolation_level=None for manual transactions).
+      - Uses `with conn:` (or manual BEGIN/COMMIT) to insert a new row with status 'pending', created_at = time.time(), next_retry_at = NULL, attempts = 0.
+      - Returns the new row id.
+
+   b. `get_job_status(job_id: int) -> dict`
+      - Opens a connection, queries all columns for that job_id, converts to dict (keys match column names: id, payload, status, attempts, max_attempts, next_retry_at, created_at, last_error). Returns the dict, or empty dict if not found.
+
+   c. `start_workers(num_workers: int, job_fn: Callable[[str], None], claim_set: Optional[Set[int]] = None) -> 'WorkerPool'`
+      - Creates a WorkerPool instance, starts it, returns it.
+
+5. WorkerPool class:
+   - Constructor: `__init__(self, num_workers: int, job_fn: Callable[[str], None], claim_set: Optional[Set[int]] = None)`
+     - Stores number of workers, job_fn, claim_set.
+     - Creates a `threading.Event()` named `stop_event`.
+     - Stores a list `self.threads` initially empty.
+   - `start(self) -> 'WorkerPool'`:
+     - Spawn `num_workers` threads, each running `self._worker`, appending each to `self.threads`.
+     - Returns self.
+   - `stop(self) -> None`:
+     - Sets `self.stop_event`.
+   - `join(self, timeout: Optional[float] = None) -> None`:
+     - Joins all threads with the given timeout.
+   - `_worker(self) -> None`:
+     - The exact method body (literal code, not a description) is:
+
+       ```python
+       def _worker(self) -> None:
+           conn = sqlite3.connect(DB_PATH)
+           conn.isolation_level = None  # manual transaction control
+           try:
+               while not self.stop_event.is_set():
+                   job = _claim_job(conn)
+                   if job is None:
+                       time.sleep(0.5)
+                       continue
+                   job_id = job["id"]
+                   payload = job["payload"]
+                   attempts = job["attempts"]
+                   max_attempts = job["max_attempts"]
+
+                   # double-claim detection (test harness support)
+                   if self.claim_set is not None:
+                       if job_id in self.claim_set:
+                           # Mark as failed with error and don't process further
+                           conn.execute("BEGIN IMMEDIATE")
+                           conn.execute(
+                               "UPDATE jobs SET status = 'failed', last_error = ? WHERE id = ?",
+                               ("Double claim detected", job_id)
+                           )
+                           conn.commit()
+                           raise RuntimeError(f"Double claim detected for job {job_id}")
+                       self.claim_set.add(job_id)
+
+                   try:
+                       self.job_fn(payload)
+                       # success
+                       conn.execute("BEGIN IMMEDIATE")
+                       conn.execute(
+                           "UPDATE jobs SET status = 'done', last_error = NULL WHERE id = ?",
+                           (job_id,)
+                       )
+                       conn.commit()
+                   except Exception as e:
+                       error_msg = str(e)
+                       attempts += 1
+                       if attempts < max_attempts:
+                           backoff = min(2 ** attempts, 60)
+                           next_retry = time.time() + backoff
+                           conn.execute("BEGIN IMMEDIATE")
+                           conn.execute(
+                               "UPDATE jobs SET status = 'pending', attempts = ?, next_retry_at = ?, last_error = ? WHERE id = ?",
+                               (attempts, next_retry, error_msg, job_id)
+                           )
+                           conn.commit()
+                       else:
+                           conn.execute("BEGIN IMMEDIATE")
+                           conn.execute(
+                               "UPDATE jobs SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?",
+                               (attempts, error_msg, job_id)
+                           )
+                           conn.commit()
+                   finally:
+                       if self.claim_set is not None:
+                           self.claim_set.discard(job_id)
+           finally:
+               conn.close()
+       ```
+
+       Note the double-claim check happens before calling job_fn; if the set already contains job_id, the job is immediately marked as failed and an exception is raised (which will be caught by the outer try/except, but the job is already failed, so no further processing occurs). After job_fn (success or failure), the job_id is removed from the set in the finally block.
+
+6. Module-level initialization: call _init_db() unconditionally when the module is imported, using a pattern like:
+
+   ```python
+   def _init_db() -> None:
+       conn = sqlite3.connect(DB_PATH)
+       conn.execute(
+           "CREATE TABLE IF NOT EXISTS jobs ("
+           "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+           "payload TEXT NOT NULL, "
+           "status TEXT NOT NULL DEFAULT 'pending', "
+           "attempts INTEGER NOT NULL DEFAULT 0, "
+           "max_attempts INTEGER NOT NULL DEFAULT 3, "
+           "next_retry_at REAL, "
+           "created_at REAL NOT NULL, "
+           "last_error TEXT"
+           ")"
+       )
+       conn.commit()
+       conn.close()
+
+   _init_db()
+   ```
+
+   This ensures the database table exists when any function in the module is called.
+
+7. The file must not contain a `if __name__ == "__main__":` block (testing is in test_queue.py).
+
+Make sure to use proper error handling, but do not add any placeholder comments.
+
+Expected outcome: A queue.py file that compiles and implements the full API as described, with correct atomic claim logic and worker behavior.

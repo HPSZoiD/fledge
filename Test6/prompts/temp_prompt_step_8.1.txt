@@ -1,0 +1,62 @@
+[STEP 8.1 — WRITE_FILE]
+
+Global context for this project:
+{
+  "tech_stack": [
+    "python==3.11",
+    "PySide6==6.6.3",
+    "qasync==0.27.1",
+    "httpx==0.27.0",
+    "anyio==4.3.0",
+    "sqlite3 (stdlib)",
+    "pytest==8.1.1",
+    "pytest-asyncio==0.23.6",
+    "pytest-qt==4.4.0",
+    "respx==0.21.1",
+    "pytest-cov==5.0.0"
+  ],
+  "file_structure": "prompt_distiller/\n  models.py\n  storage.py\n  api_client.py\n  scheduler.py\n  main.py\n  requirements.txt\n  tests/\n    __init__.py\n    conftest.py\n    test_models.py\n    test_storage.py\n    test_api_client.py\n    test_scheduler.py\n    test_gui_smoke.py\n  reports/",
+  "conventions": "snake_case for modules/functions/variables, PascalCase for classes. All async functions prefixed with 'a' only when needed for clarity (e.g. afetch). SQLite accessed through a single Storage class instance guarded by a threading.Lock for writes; reads use separate read-only connections. All datetimes are UTC ISO-8601 strings. Errors are caught at the scheduler boundary and recorded as status='error' rows; the GUI never crashes on API failure. All non-trivial concurrency and SQL logic is written as literal code, not prose."
+}
+
+Create file EXACTLY at this path: tests/test_models.py
+CRITICAL: Write the file to the exact path specified above. Do not wrap it in any new project subdirectories (even if mentioned in global context).
+
+Spec — generate the full file content per this and write it to disk:
+Create tests/test_models.py with these exact contents:
+
+from models import APIConfig, PromptItem, DistillationConfig, RunStatus, utc_now_iso
+
+
+def test_normalized_model_lowercases_and_strips():
+    a = APIConfig(api_id="a1", base_url="u", api_key="k", model="  LLaMA-3.1-8B ")
+    assert a.normalized_model == "llama-3.1-8b"
+
+
+def test_normalized_model_case_insensitive_equality():
+    a = APIConfig(api_id="a1", base_url="u", api_key="k", model="llama")
+    b = APIConfig(api_id="a2", base_url="u", api_key="k", model="LLAMA")
+    assert a.normalized_model == b.normalized_model
+
+
+def test_prompt_item_index_preserved():
+    p = PromptItem(index=7, text="hi")
+    assert p.index == 7 and p.text == "hi"
+
+
+def test_config_defaults():
+    c = DistillationConfig(session_id="s")
+    assert c.max_concurrency == 4
+    assert c.max_retries == 4
+    assert c.backoff_base == 0.5
+    assert c.backoff_cap == 30.0
+
+
+def test_utc_now_iso_returns_string():
+    s = utc_now_iso()
+    assert isinstance(s, str) and "T" in s
+
+After writing the file, execute the tests using the virtual environment:
+.venv\Scripts\python.exe -m pytest tests/test_models.py --junitxml=reports/models.xml -q
+
+Expected outcome: tests/test_models.py is created and the test suite runs successfully with exit code 0, generating reports/models.xml.

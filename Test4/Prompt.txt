@@ -1,0 +1,23 @@
+Write a single Python file implementing a minimal CRDT-based text editing engine from scratch. Do not use any external libraries. The implementation must include:
+
+1. **Core Data Structure:** Implement a 'CharacterNode' class that represents a single character in the document. Each node must have a unique ID (site_id + sequence_number), a value, and pointers to its left and right neighbors in the logical sequence.
+
+2. **Concurrent Insertion Logic:** Implement the `insert_after` algorithm. If two users insert characters at the same position concurrently, the system must resolve the conflict deterministically using a specific tie-breaking rule: 
+   - First, compare site_ids (lower ID wins).
+   - If site_ids are equal, compare sequence_numbers (higher number wins).
+   - This must result in a consistent final string regardless of the order in which operations are received.
+
+3. **Concurrent Deletion Logic:** Implement a 'tombstone' mechanism. When a character is deleted, it is marked as 'visible=False' but remains in the structure to maintain pointer integrity for concurrent inserts. Ensure that deleting a character that has already been deleted by another user does not crash the system or break pointers.
+
+4. **State Synchronization:** Implement a `sync_state` function that takes two different document states (represented as lists of CharacterNodes) and merges them into a single, consistent state. This merge must be commutative (sync(A, B) == sync(B, A)) and idempotent (sync(A, A) == A).
+
+5. **Complex Simulation Test:** Include a `main` block that simulates three different users editing the same document simultaneously. 
+   - User 1 inserts "Hello" at position 0.
+   - User 2 deletes the first character while User 3 inserts "World" at position 0.
+   - User 3 then inserts "!" at the end.
+   - The final merged document must be exactly "elloWorld!". 
+   - You must prove this by printing the final string and the internal logical order of all nodes (including tombstones).
+
+6. **Edge Case Handling:** Handle the case where a user tries to insert after a node that has been tombstoned (deleted) by another user. The insertion should still work by finding the next visible node or the correct logical position.
+
+Ensure all pointer updates are atomic and consistent. Do not use simple string concatenation; you must manipulate the linked list of CharacterNodes directly.

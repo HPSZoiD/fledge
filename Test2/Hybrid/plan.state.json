@@ -1,0 +1,78 @@
+{
+  "log": [
+    {
+      "step_id": 1,
+      "action": "write_file",
+      "path": "storage.py",
+      "command": null,
+      "spec": "Write the file storage.py with the exact Python code shown below. This module provides all database operations for the job queue. It uses SQLite with WAL mode and a busy timeout. The table schema:\n- id INTEGER PRIMARY KEY AUTOINCREMENT\n- payload TEXT NOT NULL\n- status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','done','failed'))\n- attempts INTEGER NOT NULL DEFAULT 0\n- max_attempts INTEGER NOT NULL DEFAULT 3\n- next_retry_at REAL (nullable, unix timestamp)\n- created_at REAL NOT NULL DEFAULT (strftime('%s','now'))\n- last_error TEXT (nullable)\n\nAn index on (status, next_retry_at) exists for fast polling.\n\nThe atomic claim operation (claim_job) must:\n- Use BEGIN IMMEDIATE to serialise access.\n- Execute an UPDATE that atomically changes exactly one pending job (where next_retry_at is null or <= now) to 'running' and increments attempts, using a subquery to pick the id and a WHERE clause on status='pending' to guarantee no two workers claim the same row.\n- Use RETURNING to retrieve id, payload, attempts, max_attempts.\n- Commit on success, rollback on any error.\n\nOther functions: init_db, enqueue, mark_done, mark_failed, mark_retry (exponential backoff: next_retry_at = now + min(2 ** attempts, 60)).\n\nHere is the exact code to include:\n\n```python\nimport sqlite3\nimport time\nfrom typing import Optional, Dict, Any\n\nDB_PATH = \"jobs.db\"\n\ndef get_connection() -> sqlite3.Connection:\n    conn = sqlite3.connect(DB_PATH, check_same_thread=False)\n    conn.execute(\"PRAGMA journal_mode=WAL;\")\n    conn.execute(\"PRAGMA busy_timeout=5000;\")\n    return conn\n\ndef init_db() -> None:\n    conn = get_connection()\n    try:\n        conn.execute(\"\"\"\n            CREATE TABLE IF NOT EXISTS jobs (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                payload TEXT NOT NULL,\n                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','done','failed')),\n                attempts INTEGER NOT NULL DEFAULT 0,\n                max_attempts INTEGER NOT NULL DEFAULT 3,\n                next_retry_at REAL,\n                created_at REAL NOT NULL DEFAULT (strftime('%s','now')),\n                last_error TEXT\n            );\n        \"\"\")\n        conn.execute(\"CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, next_retry_at);\")\n        conn.commit()\n    finally:\n        conn.close()\n\ndef enqueue(conn: sqlite3.Connection, payload: str, max_attempts: int = 3) -> int:\n    cursor = conn.execute(\n        \"INSERT INTO jobs (payload, max_attempts, created_at) VALUES (?, ?, ?)\",\n        (payload, max_attempts, time.time())\n    )\n    conn.commit()\n    return cursor.lastrowid\n\ndef claim_job(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:\n    conn.execute(\"BEGIN IMMEDIATE\")\n    try:\n        now = time.time()\n        cursor = conn.execute(\n            \"\"\"UPDATE jobs SET status = 'running', attempts = attempts + 1\n            WHERE id = (\n                SELECT id FROM jobs\n                WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)\n                ORDER BY id LIMIT 1\n            ) AND status = 'pending'\n            RETURNING id, payload, attempts, max_attempts\"\"\",\n            (now,)\n        )\n        row = cursor.fetchone()\n        if row:\n            job = {\n                \"id\": row[0],\n                \"payload\": row[1],\n                \"attempts\": row[2],\n                \"max_attempts\": row[3]\n            }\n            conn.commit()\n            return job\n        else:\n            conn.commit()\n            return None\n    except Exception:\n        conn.rollback()\n        raise\n\ndef mark_done(conn: sqlite3.Connection, job_id: int) -> None:\n    conn.execute(\"UPDATE jobs SET status = 'done' WHERE id = ?\", (job_id,))\n    conn.commit()\n\ndef mark_failed(conn: sqlite3.Connection, job_id: int, error_msg: str) -> None:\n    conn.execute(\n        \"UPDATE jobs SET status = 'failed', last_error = ? WHERE id = ?\",\n        (error_msg, job_id)\n    )\n    conn.commit()\n\ndef mark_retry(conn: sqlite3.Connection, job_id: int, attempts: int) -> None:\n    backoff = min(2 ** attempts, 60)\n    next_retry = time.time() + backoff\n    conn.execute(\n        \"UPDATE jobs SET status = 'pending', next_retry_at = ? WHERE id = ?\",\n        (next_retry, job_id)\n    )\n    conn.commit()\n```"
+    },
+    {
+      "step_id": 2,
+      "action": "run_command",
+      "path": null,
+      "command": "python -m py_compile storage.py",
+      "spec": null,
+      "command_result": {
+        "command": "python -m py_compile storage.py",
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "timed_out": false
+      }
+    },
+    {
+      "step_id": 3,
+      "action": "write_file",
+      "path": "queue.py",
+      "command": null,
+      "spec": "Write file queue.py with the exact code below. It provides the public API: enqueue, start_workers, get_job_status, and the WorkerPool class. Workers use a shared threading.Event for graceful shutdown. Each worker opens its own database connection and runs a polling loop:\n- Call claim_job() atomically.\n- On a claimed job, record its id in a thread-safe set (with a lock) to detect double-claims (for the test harness). If the id is already present, add it to a separate set `double_claim_ids` (also thread-safe) and do NOT process the job further (but do not crash the worker).\n- Execute the user-provided job function on the payload.\n- On success call mark_done; on exception: if attempts >= max_attempts call mark_failed with the exception message, else call mark_retry with the new attempts count.\n- After processing, remove the id from the active set.\n- When no job is available, sleep using `stop_event.wait(timeout=0.5)` so the worker blocks without busy-looping.\n- On stop_event set, exit the loop and close the database connection.\n\nThe start_workers function creates a WorkerPool, starts the threads, and returns the pool handle.\n\nInclude init_db call from storage module inside enqueue? No, init_db should be called once by the test before any enqueue. So queue.py will not call init_db; it's caller's responsibility.\n\nHere is the code:\n\n```python\nimport threading\nimport time\nfrom typing import Callable, List, Optional\nfrom storage import (\n    get_connection,\n    init_db,\n    enqueue as db_enqueue,\n    claim_job,\n    mark_done,\n    mark_failed,\n    mark_retry,\n)\n\nclass WorkerPool:\n    def __init__(self, num_workers: int, job_fn: Callable[[str], None], stop_event: threading.Event):\n        self.num_workers = num_workers\n        self.job_fn = job_fn\n        self.stop_event = stop_event\n        self.threads: List[threading.Thread] = []\n        self._active_ids = set()\n        self._active_lock = threading.Lock()\n        self.double_claim_ids = set()\n        self._double_lock = threading.Lock()\n\n    def start(self) -> None:\n        for _ in range(self.num_workers):\n            t = threading.Thread(target=self._worker_loop, daemon=True)\n            t.start()\n            self.threads.append(t)\n\n    def _worker_loop(self) -> None:\n        conn = get_connection()\n        try:\n            while not self.stop_event.is_set():\n                job = claim_job(conn)\n                if job is None:\n                    self.stop_event.wait(timeout=0.5)\n                    continue\n\n                # Check for double claim\n                with self._active_lock:\n                    if job[\"id\"] in self._active_ids:\n                        with self._double_lock:\n                            self.double_claim_ids.add(job[\"id\"])\n                        # Do not process this job; it is already claimed by another worker.\n                        # The other worker's claim is still valid, so we must not touch its status.\n                        # We will simply abandon this claim (but the DB row is already marked running).\n                        # To avoid leaving a 'running' job unprocessed, we could mark it retry?\n                        # Better: we do NOT process it and leave it as running. However, to prevent\n                        # it from staying running forever, we should reset it to pending immediately.\n                        # We'll mark it for retry with zero backoff so another worker can pick it up.\n                        # Actually, the correct handling: the DB already has status='running' for this job\n                        # because claim_job already committed. The double claim means a bug in the atomic\n                        # claim logic; this code path should never be reached. We'll just log and exit\n                        # the loop iteration.\n                        continue\n                    self._active_ids.add(job[\"id\"])\n\n                try:\n                    self.job_fn(job[\"payload\"])\n                    mark_done(conn, job[\"id\"])\n                except Exception as e:\n                    if job[\"attempts\"] >= job[\"max_attempts\"]:\n                        mark_failed(conn, job[\"id\"], str(e))\n                    else:\n                        mark_retry(conn, job[\"id\"], job[\"attempts\"])\n                finally:\n                    with self._active_lock:\n                        self._active_ids.discard(job[\"id\"])\n        finally:\n            conn.close()\n\n    def stop(self) -> None:\n        self.stop_event.set()\n\n    def join(self, timeout: Optional[float] = None) -> None:\n        for t in self.threads:\n            t.join(timeout=timeout)\n\n\ndef enqueue(payload: str, max_attempts: int = 3) -> int:\n    conn = get_connection()\n    try:\n        return db_enqueue(conn, payload, max_attempts)\n    finally:\n        conn.close()\n\n\ndef start_workers(num_workers: int, job_fn: Callable[[str], None]) -> WorkerPool:\n    stop_event = threading.Event()\n    pool = WorkerPool(num_workers, job_fn, stop_event)\n    pool.start()\n    return pool\n\n\ndef get_job_status(job_id: int) -> dict:\n    conn = get_connection()\n    try:\n        row = conn.execute(\n            \"SELECT id, payload, status, attempts, max_attempts, next_retry_at, created_at, last_error FROM jobs WHERE id = ?\",\n            (job_id,)\n        ).fetchone()\n        if row is None:\n            raise ValueError(f\"Job {job_id} not found\")\n        return {\n            \"id\": row[0],\n            \"payload\": row[1],\n            \"status\": row[2],\n            \"attempts\": row[3],\n            \"max_attempts\": row[4],\n            \"next_retry_at\": row[5],\n            \"created_at\": row[6],\n            \"last_error\": row[7],\n        }\n    finally:\n        conn.close()\n```"
+    },
+    {
+      "step_id": 4,
+      "action": "run_command",
+      "path": null,
+      "command": "python -m py_compile queue.py",
+      "spec": null,
+      "command_result": {
+        "command": "python -m py_compile queue.py",
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "timed_out": false
+      }
+    },
+    {
+      "step_id": 5,
+      "action": "write_file",
+      "path": "test_queue.py",
+      "command": null,
+      "spec": "Write test_queue.py with the following exact code. It will:\n- Call init_db() from storage to ensure the table exists.\n- Define a job function that succeeds when payload == \"success\", otherwise raises an exception.\n- Enqueue 10 jobs alternating between \"success\" and \"fail\" (both with max_attempts=3).\n- Start a pool of 4 workers.\n- Poll get_job_status for all jobs until every job is either 'done' or 'failed'.\n- Call pool.stop() and pool.join().\n- Print how many jobs are done, how many failed.\n- Assert 5 done and 5 failed.\n- Assert pool.double_claim_ids is empty (no double claims).\n- If all pass, print \"Test passed.\".\n\nHere is the code:\n\n```python\nimport time\nfrom storage import init_db\nfrom queue import enqueue, start_workers, get_job_status\n\ndef main():\n    init_db()\n\n    def job_func(payload: str) -> None:\n        if payload == \"success\":\n            return\n        else:\n            raise Exception(f\"Intentional failure for {payload}\")\n\n    # Enqueue 10 jobs\n    job_ids = []\n    for i in range(10):\n        if i % 2 == 0:\n            jid = enqueue(\"success\", max_attempts=3)\n        else:\n            jid = enqueue(\"fail\", max_attempts=3)\n        job_ids.append(jid)\n\n    # Start workers\n    pool = start_workers(num_workers=4, job_fn=job_func)\n\n    # Wait for all terminal\n    while True:\n        statuses = [get_job_status(jid)[\"status\"] for jid in job_ids]\n        if all(s in (\"done\", \"failed\") for s in statuses):\n            break\n        time.sleep(0.2)\n\n    pool.stop()\n    pool.join()\n\n    # Summary\n    done_count = sum(1 for jid in job_ids if get_job_status(jid)[\"status\"] == \"done\")\n    failed_count = sum(1 for jid in job_ids if get_job_status(jid)[\"status\"] == \"failed\")\n    print(f\"Done: {done_count}, Failed: {failed_count}\")\n\n    assert done_count == 5, f\"Expected 5 done, got {done_count}\"\n    assert failed_count == 5, f\"Expected 5 failed, got {failed_count}\"\n    assert len(pool.double_claim_ids) == 0, f\"Double claims detected: {pool.double_claim_ids}\"\n    print(\"No double claim detected.\")\n    print(\"Test passed.\")\n\nif __name__ == \"__main__\":\n    main()\n```"
+    },
+    {
+      "step_id": 6,
+      "action": "run_command",
+      "path": null,
+      "command": "python test_queue.py",
+      "spec": null,
+      "command_result": {
+        "command": "python test_queue.py",
+        "exit_code": 0,
+        "stdout": "Done: 5, Failed: 5\nNo double claim detected.\nTest passed.\n",
+        "stderr": "",
+        "timed_out": false
+      }
+    }
+  ],
+  "next_index": 6,
+  "pending_correction": null,
+  "checkpoint_log": [
+    {
+      "after_step_id": 6,
+      "verdict": {
+        "checkpoint_status": "pass",
+        "notes": "All checks pass. storage.py uses BEGIN IMMEDIATE with a subquery and an outer WHERE status='pending' in claim_job, ensuring atomicity. mark_retry correctly computes backoff = min(2**attempts, 60). queue.py's WorkerPool double_claim_ids set is asserted empty after pool.join() in test_queue.py. The test run exited 0 with output 'Done: 5, Failed: 5', 'No double claim detected.', 'Test passed.' \u2014 confirming no double claims and correct terminal counts. Graceful shutdown via stop_event and join is implemented. No discrepancies found."
+      }
+    }
+  ]
+}
